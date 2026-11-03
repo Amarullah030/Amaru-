@@ -17,7 +17,7 @@ package.json       ← alat wrangler untuk deploy
 ## 1. Siapkan database D1
 
 1. Login ke [dash.cloudflare.com](https://dash.cloudflare.com) → **Storage & Databases** → **D1 SQL Database** → **Create**.
-2. Beri nama `hisada-inventaris` → **Create**.
+2. Beri nama, mis. `db_amaru` → **Create**. Samakan dengan `database_name` di `wrangler.jsonc`.
 3. Salin **Database ID**-nya, lalu pastikan sama dengan `database_id` di `wrangler.jsonc`. Kalau beda, ganti di file itu dan commit.
 
 > Database ID **bukan** password. Tanpa login ke akun Cloudflare pemiliknya, ID ini tidak bisa dipakai siapa pun.
@@ -59,7 +59,30 @@ Buka alamat Worker-nya. Yang pertama muncul adalah layar **Buat Akun Admin**. Bu
 |---|---|---|
 | `name` | `hisada-inventaris` | Nama Worker |
 | `database_id` | ID database D1 | Dari langkah 1 |
+| `GOOGLE_CLIENT_ID` | Client ID Google | Untuk tombol Masuk dengan Google. Pasangannya, `GOOGLE_CLIENT_SECRET`, disimpan sebagai secret. |
 | `PBKDF2_ITERASI` | `10000` | Kekuatan hash password. 10.000 aman untuk paket **gratis** (batas CPU 10 ms). Di paket berbayar (Workers Paid) bisa dinaikkan sampai `100000`; password lama ikut diperkuat otomatis saat pemiliknya login. |
+
+## Login Google (opsional)
+
+Tombol **Masuk dengan Google** hanya muncul kalau dua hal ini sudah diatur. Login dengan password tetap selalu ada.
+
+**1. Google Cloud Console** → *APIs & Services* → *Credentials* → buka OAuth Client `1063722689912-…`:
+- **Authorized JavaScript origins:** `https://hisada-inventaris.216416.workers.dev`
+- **Authorized redirect URIs:** `https://hisada-inventaris.216416.workers.dev/api/google/kembali`
+
+  Kalau nanti memakai domain sendiri, tambahkan juga versi domain itu.
+- **OAuth consent screen:** kalau statusnya *Testing*, hanya email yang dimasukkan ke *Test users* yang bisa login. Pilih **Publish app** supaya semua akun Google bisa.
+
+**2. Client secret** disimpan sebagai **secret** Cloudflare, jangan ditulis di `wrangler.jsonc` atau di-commit:
+- Lewat dashboard: Worker `hisada-inventaris` → **Settings** → **Variables and Secrets** → **Add** → tipe **Secret**, nama `GOOGLE_CLIENT_SECRET`, isi dengan client secret dari Google Console.
+- Atau lewat laptop: `npx wrangler secret put GOOGLE_CLIENT_SECRET`, lalu tempel secret saat diminta.
+
+**Cara pakai:**
+- Login Google **hanya untuk akun yang sudah ada**. Orang baru tetap mendaftar lewat **Sign Up** dan disetujui Admin.
+- Setelah login dengan password, klik **🔗 Hubungkan Google** di bawah nama (sidebar), lalu pilih akun Google. Mulai saat itu bisa langsung **Masuk dengan Google**.
+- Admin juga bisa mengisi atau menghapus email Google akun bagian lewat tombol **✉ Email** di *Manajemen Akun*.
+- Klik tombol Google di sidebar sekali lagi untuk **melepas** akun Google.
+- Satu akun Google hanya bisa terhubung ke satu akun aplikasi. Akun yang dinonaktifkan tidak bisa masuk, baik lewat Google maupun password.
 
 ## Domain sendiri (opsional)
 
@@ -81,7 +104,7 @@ Supaya bisa dibuka lewat `amar.web-id.id`: domainnya harus dikelola DNS Cloudfla
 
 ## Lupa password Admin
 
-Dashboard Cloudflare → D1 → `hisada-inventaris` → **Console**, lalu jalankan:
+Dashboard Cloudflare → D1 → `db_amaru` → **Console**, lalu jalankan:
 
 ```sql
 DELETE FROM akun WHERE role = 'admin';

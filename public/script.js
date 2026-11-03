@@ -44,6 +44,23 @@ const MAX_PROOF_SIZE = 1.5 * 1024 * 1024;
 
 /* Sudah ada akun Admin di database? */
 let adminExists = true;
+
+/* Login Google sudah diatur di server? */
+let googleEnabled = false;
+
+/* Pesan setelah kembali dari Google (?google=...) */
+const GOOGLE_MESSAGES = {
+  "masuk": "",
+  "terhubung": "Akun Google berhasil dihubungkan. Lain kali bisa langsung klik \"Masuk dengan Google\".",
+  "tidak-terdaftar": "Akun Google ini belum terhubung ke akun mana pun. Login dengan username & password dulu, lalu klik \"Hubungkan Google\".",
+  "menunggu": "Akun masih menunggu persetujuan Admin.",
+  "ditolak": "Akun tidak disetujui.",
+  "dipakai": "Akun Google ini sudah terhubung ke akun lain.",
+  "sesi": "Sesi berakhir. Silakan login lagi, lalu hubungkan Google.",
+  "batal": "Login Google dibatalkan.",
+  "belum-diatur": "Login Google belum diatur di server.",
+  "gagal": "Login Google gagal. Coba lagi."
+};
 let editingItemId = null;
 let editingLoanId = null;
 
@@ -2002,7 +2019,7 @@ function renderAccounts() {
   if (!isAdmin()) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="7">
+        <td colspan="8">
           Hanya Admin yang dapat mengelola akun.
         </td>
       </tr>
@@ -2017,7 +2034,7 @@ function renderAccounts() {
   if (data.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="7">
+        <td colspan="8">
           Belum ada akun bagian.
         </td>
       </tr>
@@ -2097,7 +2114,19 @@ function renderAccounts() {
           </td>
 
           <td>
+            ${escapeHTML(user.email || "-")}
+          </td>
+
+          <td>
             ${action}
+
+            <button
+              class="btn btn-small"
+              onclick="setUserEmail('${user.id}')"
+              title="Atur email Google akun ini"
+            >
+              ✉ Email
+            </button>
           </td>
         </tr>
       `;
@@ -2114,6 +2143,36 @@ async function approveUser(id) {
   await saveToServer("akun_status", {
     id,
     status: "approved"
+  });
+}
+
+/* Admin mengisi / menghapus email Google akun bagian */
+async function setUserEmail(id) {
+  if (!isAdmin()) {
+    return;
+  }
+
+  const user =
+    users().find(item => item.id === id);
+
+  if (!user) {
+    return;
+  }
+
+  const email =
+    prompt(
+      `Email Google untuk ${user.name} (${user.username}).\nKosongkan untuk melepas.`,
+      user.email || ""
+    );
+
+  /* Dibatalkan */
+  if (email === null) {
+    return;
+  }
+
+  await saveToServer("akun_email", {
+    id,
+    email: email.trim()
   });
 }
 
@@ -2194,6 +2253,75 @@ function populateSelects() {
    HEADER / USER INFO
 ========================= */
 
+/* Tombol "Hubungkan Google" / "Google: email" di sidebar */
+function renderGoogleLink() {
+  const button =
+    $("googleLinkButton");
+
+  if (!button) {
+    return;
+  }
+
+  button.classList.toggle(
+    "hidden",
+    !googleEnabled || !currentUser
+  );
+
+  const email =
+    currentUser?.email || "";
+
+  button.textContent =
+    email
+      ? `✓ Google: ${email}`
+      : "🔗 Hubungkan Google";
+
+  button.title =
+    email
+      ? "Klik untuk melepas akun Google"
+      : "Hubungkan akun Google supaya bisa login tanpa password";
+}
+
+async function toggleGoogleLink() {
+  if (!currentUser) {
+    return;
+  }
+
+  if (!currentUser.email) {
+    /* Ke Google, lalu kembali ke sini */
+    window.location.href = "api/google/mulai?mode=hubungkan";
+    return;
+  }
+
+  if (!confirm(`Lepas akun Google ${currentUser.email}?\nSetelah ini login hanya dengan password.`)) {
+    return;
+  }
+
+  await saveToServer("google_lepas", {});
+  renderUserInfo();
+}
+
+/* Tampilkan pesan hasil dari Google, lalu bersihkan alamat */
+function showGoogleResult() {
+  const params =
+    new URLSearchParams(window.location.search);
+
+  const result =
+    params.get("google");
+
+  if (!result) {
+    return;
+  }
+
+  history.replaceState(null, "", window.location.pathname);
+
+  const message =
+    GOOGLE_MESSAGES[result] ?? GOOGLE_MESSAGES.gagal;
+
+  if (message) {
+    alert(message);
+  }
+}
+
 function renderUserInfo() {
   const userName =
     currentUser?.name ||
@@ -2241,6 +2369,8 @@ function renderUserInfo() {
         .charAt(0)
         .toUpperCase();
   }
+
+  renderGoogleLink();
 
   /* Menu khusus Admin */
   document
@@ -2548,6 +2678,11 @@ function setupButtons() {
     );
   }
 
+  $("googleLinkButton")?.addEventListener(
+    "click",
+    toggleGoogleLink
+  );
+
   const showLoginButton =
     $("showLoginButton");
 
@@ -2741,6 +2876,14 @@ async function init() {
     adminExists =
       status.adaAdmin;
 
+    googleEnabled =
+      !!status.google;
+
+    $("googleLogin")?.classList.toggle(
+      "hidden",
+      !googleEnabled
+    );
+
     if (status.akun) {
       await refreshData();
     }
@@ -2754,6 +2897,8 @@ async function init() {
   } else {
     showLoginPage();
   }
+
+  showGoogleResult();
 }
 
 
@@ -2808,6 +2953,9 @@ window.approveUser =
 
 window.rejectUser =
   rejectUser;
+
+window.setUserEmail =
+  setUserEmail;
 
 
 /* =========================

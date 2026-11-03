@@ -21,7 +21,7 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "hisada-inventaris",
+      "database_name": "db_amaru",
       "database_id": "438b5049-98da-4ca6-b263-d1fb0f39abd5"
     }
   ],
@@ -31,7 +31,12 @@
      Paket berbayar? Naikkan ke 100000; password lama ikut
      diperkuat otomatis saat pemiliknya login. */
   "vars": {
-    "PBKDF2_ITERASI": "10000"
+    "PBKDF2_ITERASI": "10000",
+
+    /* Login Google: Client ID dari Google Cloud Console (bukan rahasia).
+       GOOGLE_CLIENT_SECRET disimpan sebagai SECRET, jangan ditulis di sini:
+       npx wrangler secret put GOOGLE_CLIENT_SECRET */
+    "GOOGLE_CLIENT_ID": "1063722689912-eoerp6rsfjldm1c6t4ltg0v4c9dgsens.apps.googleusercontent.com"
   },
 
   "observability": {

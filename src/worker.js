@@ -8,7 +8,12 @@
    POST : setup_admin, login, logout, daftar,
           barang_simpan, barang_hapus,
           pinjam_simpan, pinjam_kembali, pinjam_hapus,
-          akun_status, dok_tambah, dok_hapus
+          akun_status, akun_email, google_lepas,
+          dok_tambah, dok_hapus
+
+   Login Google (lihat bagian LOGIN GOOGLE di bawah):
+   /api/google/mulai?mode=login|hubungkan → ke halaman Google
+   /api/google/kembali                    → kembali dari Google
    ========================================================= */
 
 import { siapkanSkema } from "./skema.js";
@@ -23,6 +28,10 @@ const ITERASI_BAWAAN = 10000;
 const ITERASI_MIN = 1000;
 const ITERASI_MAKS = 100000;
 
+const NAMA_COOKIE_OAUTH = "hisada_oauth";
+const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+
 let skemaSiap = null;
 
 
@@ -33,6 +42,10 @@ let skemaSiap = null;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    if (url.pathname === "/api/google/mulai" || url.pathname === "/api/google/kembali") {
+      return tanganiGoogle(request, env, url);
+    }
 
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
       return tanganiApi(request, env, url);
@@ -67,12 +80,26 @@ const AKSI_POST = [
   "setup_admin", "login", "logout", "daftar",
   "barang_simpan", "barang_hapus",
   "pinjam_simpan", "pinjam_kembali", "pinjam_hapus",
-  "akun_status", "dok_tambah", "dok_hapus"
+  "akun_status", "akun_email", "google_lepas",
+  "dok_tambah", "dok_hapus"
 ];
 
-async function tanganiApi(request, env, url) {
-  const ctx = {
+async function pastikanSkema(env) {
+  if (!skemaSiap) {
+    skemaSiap = siapkanSkema(env.DB).catch(error => {
+      skemaSiap = null;
+      throw error;
+    });
+  }
+
+  await skemaSiap;
+}
+
+/* Konteks satu permintaan (dipakai API & login Google) */
+function buatKonteks(request, env, url) {
+  return {
     db: env.DB,
+    env,
     request,
     url,
     cookieKeluar: null,
@@ -84,20 +111,17 @@ async function tanganiApi(request, env, url) {
       Math.max(ITERASI_MIN, Math.floor(Number(env.PBKDF2_ITERASI)) || ITERASI_BAWAAN)
     )
   };
+}
+
+async function tanganiApi(request, env, url) {
+  const ctx = buatKonteks(request, env, url);
 
   try {
     if (!env.DB) {
       gagal("Database D1 belum dihubungkan (binding DB). Cek wrangler.jsonc.", 500);
     }
 
-    if (!skemaSiap) {
-      skemaSiap = siapkanSkema(env.DB).catch(error => {
-        skemaSiap = null;
-        throw error;
-      });
-    }
-
-    await skemaSiap;
+    await pastikanSkema(env);
 
     const aksi = url.searchParams.get("aksi") || "";
     const metode = request.method;
@@ -351,6 +375,29 @@ function bacaCookie(ctx, nama) {
   return "";
 }
 
+/* Buat sesi login baru untuk akun ini + pasang cookie */
+async function mulaiSesi(ctx, akunId) {
+  /* Token acak di cookie, yang disimpan hanya hash-nya */
+  const token = keHex(crypto.getRandomValues(new Uint8Array(32)));
+  const umur = UMUR_SESI_HARI * 24 * 3600;
+
+  await ctx.db.batch([
+    ctx.db
+      .prepare("DELETE FROM sesi WHERE kadaluarsa <= ?")
+      .bind(sekarangWib()),
+    ctx.db
+      .prepare("INSERT INTO sesi (token_hash, akun_id, kadaluarsa) VALUES (?, ?, ?)")
+      .bind(await sha256(token), akunId, sekarangWib(umur))
+  ]);
+
+  buatCookie(ctx, token, umur);
+
+  ctx.akun = undefined;
+  ctx.request = new Request(ctx.request.url, {
+    headers: { Cookie: `${NAMA_COOKIE}=${token}` }
+  });
+}
+
 function buatCookie(ctx, nilai, umurDetik) {
   /* Secure hanya kalau https (di laptop/wrangler dev memakai http) */
   const aman = ctx.url.protocol === "https:" ? "; Secure" : "";
@@ -376,7 +423,8 @@ async function akunLogin(ctx) {
 
   ctx.akun = await satu(
     ctx,
-    `SELECT a.id, a.username, a.nama, a.role, a.bagian_id, b.nama AS bagian
+    `SELECT a.id, a.username, a.nama, a.role, a.bagian_id, a.email,
+            b.nama AS bagian
        FROM sesi s
        JOIN akun a ON a.id = s.akun_id
   LEFT JOIN bagian b ON b.id = a.bagian_id
@@ -429,7 +477,8 @@ function akunPublik(a) {
     username: a.username,
     name: a.nama,
     role: a.role,
-    department: a.bagian || ""
+    department: a.bagian || "",
+    email: a.email || ""
   };
 }
 
@@ -498,6 +547,8 @@ const AKSI = {
 
     return {
       adaAdmin: !!admin,
+      /* Tombol "Masuk dengan Google" hanya tampil kalau sudah diatur */
+      google: googleSiap(ctx.env),
       akun: akunPublik(await akunLogin(ctx))
     };
   },
@@ -575,25 +626,7 @@ const AKSI = {
       );
     }
 
-    /* Token acak di cookie, yang disimpan hanya hash-nya */
-    const token = keHex(crypto.getRandomValues(new Uint8Array(32)));
-    const umur = UMUR_SESI_HARI * 24 * 3600;
-
-    await ctx.db.batch([
-      ctx.db
-        .prepare("DELETE FROM sesi WHERE kadaluarsa <= ?")
-        .bind(sekarangWib()),
-      ctx.db
-        .prepare("INSERT INTO sesi (token_hash, akun_id, kadaluarsa) VALUES (?, ?, ?)")
-        .bind(await sha256(token), akun.id, sekarangWib(umur))
-    ]);
-
-    buatCookie(ctx, token, umur);
-
-    ctx.akun = undefined;
-    ctx.request = new Request(ctx.request.url, {
-      headers: { Cookie: `${NAMA_COOKIE}=${token}` }
-    });
+    await mulaiSesi(ctx, akun.id);
 
     return { akun: akunPublik(await akunLogin(ctx)) };
   },
@@ -676,6 +709,48 @@ const AKSI = {
     }
   },
 
+  /* Admin mengisi / menghapus email Google akun bagian */
+  async akun_email(ctx) {
+    await wajibAdmin(ctx);
+
+    const id = angka(ctx, "id");
+    const email = normalEmail(teks(ctx, "email", 254));
+
+    if (teks(ctx, "email", 254) && !email) {
+      gagal("Format email tidak valid.");
+    }
+
+    const akun = await satu(ctx, "SELECT id FROM akun WHERE id = ? AND role = 'bagian'", id);
+
+    if (!akun) {
+      gagal("Akun tidak ditemukan.");
+    }
+
+    if (email && await satu(ctx, "SELECT 1 AS ada FROM akun WHERE email = ? AND id <> ?", email, id)) {
+      gagal("Email ini sudah terhubung ke akun lain.");
+    }
+
+    await jalankan(
+      ctx,
+      "UPDATE akun SET email = ?, updated_at = ? WHERE id = ?",
+      email || null,
+      sekarangWib(),
+      id
+    );
+  },
+
+  /* Lepas Google dari akun sendiri */
+  async google_lepas(ctx) {
+    const akun = await wajibLogin(ctx);
+
+    await jalankan(
+      ctx,
+      "UPDATE akun SET email = NULL, updated_at = ? WHERE id = ?",
+      sekarangWib(),
+      akun.id
+    );
+  },
+
   /* ---------- Data ---------- */
 
   async data(ctx) {
@@ -738,6 +813,7 @@ const AKSI = {
         department: a.bagian,
         role: a.role,
         status: a.status,
+        email: a.email || "",
         createdAt: waktuJs(a.created_at)
       }));
     }
@@ -1206,6 +1282,202 @@ async function ambilBukti(ctx, akun, id) {
   }
 
   return dok;
+}
+
+/* =========================================================
+   LOGIN GOOGLE (OAuth 2.0 / OpenID Connect)
+   ---------------------------------------------------------
+   Hanya untuk akun yang SUDAH ADA dan emailnya sudah
+   terhubung (lewat "Hubungkan Google" atau diisi Admin).
+   Butuh: GOOGLE_CLIENT_ID (vars) + GOOGLE_CLIENT_SECRET (secret).
+   ========================================================= */
+
+function googleSiap(env) {
+  return !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+}
+
+function normalEmail(nilai) {
+  const email = String(nilai || "").trim().toLowerCase();
+
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254
+    ? email
+    : "";
+}
+
+/* Kembali ke halaman utama dengan kode hasil (?google=...) */
+function keBeranda(ctx, hasil) {
+  const headers = new Headers({
+    Location: `/?google=${encodeURIComponent(hasil)}`,
+    "Cache-Control": "no-store"
+  });
+
+  /* Hapus cookie state OAuth */
+  headers.append(
+    "Set-Cookie",
+    `${NAMA_COOKIE_OAUTH}=; Path=/api/google; HttpOnly; SameSite=Lax; Max-Age=0`
+  );
+
+  if (ctx.cookieKeluar) {
+    headers.append("Set-Cookie", ctx.cookieKeluar);
+  }
+
+  return new Response(null, { status: 302, headers });
+}
+
+/* Isi id_token (JWT) — aman dibaca tanpa cek tanda tangan karena
+   diterima langsung dari server Google lewat HTTPS dengan client secret */
+function isiJwt(jwt) {
+  const bagian = String(jwt || "").split(".");
+
+  if (bagian.length !== 3) {
+    return null;
+  }
+
+  try {
+    const base64 = bagian[1].replace(/-/g, "+").replace(/_/g, "/");
+    const teksJson = new TextDecoder().decode(dariBase64(base64 + "===".slice((base64.length + 3) % 4)));
+
+    return JSON.parse(teksJson);
+  } catch (error) {
+    return null;
+  }
+}
+
+async function tanganiGoogle(request, env, url) {
+  const ctx = buatKonteks(request, env, url);
+
+  try {
+    if (!env.DB) {
+      return keBeranda(ctx, "gagal");
+    }
+
+    await pastikanSkema(env);
+
+    if (!googleSiap(env)) {
+      return keBeranda(ctx, "belum-diatur");
+    }
+
+    const redirectUri = `${url.origin}/api/google/kembali`;
+
+    /* ---------- 1. Berangkat ke Google ---------- */
+    if (url.pathname === "/api/google/mulai") {
+      const mode = url.searchParams.get("mode") === "hubungkan" ? "hubungkan" : "login";
+
+      if (mode === "hubungkan" && !(await akunLogin(ctx))) {
+        return keBeranda(ctx, "sesi");
+      }
+
+      /* State acak: mencegah orang lain menyelipkan login palsu */
+      const state = keHex(crypto.getRandomValues(new Uint8Array(24)));
+      const aman = url.protocol === "https:" ? "; Secure" : "";
+
+      const tujuan = new URL(GOOGLE_AUTH_URL);
+      tujuan.search = new URLSearchParams({
+        client_id: env.GOOGLE_CLIENT_ID,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: "openid email profile",
+        state,
+        prompt: "select_account"
+      }).toString();
+
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: tujuan.toString(),
+          "Cache-Control": "no-store",
+          "Set-Cookie": `${NAMA_COOKIE_OAUTH}=${state}.${mode}; Path=/api/google; HttpOnly; SameSite=Lax; Max-Age=600${aman}`
+        }
+      });
+    }
+
+    /* ---------- 2. Kembali dari Google ---------- */
+    if (url.searchParams.get("error")) {
+      return keBeranda(ctx, "batal");
+    }
+
+    const [stateCookie, mode] = bacaCookie(ctx, NAMA_COOKIE_OAUTH).split(".");
+    const state = url.searchParams.get("state") || "";
+    const code = url.searchParams.get("code") || "";
+
+    if (!stateCookie || !code || !samaPersis(new TextEncoder().encode(stateCookie), new TextEncoder().encode(state))) {
+      return keBeranda(ctx, "gagal");
+    }
+
+    const tokenRes = await fetch(env.GOOGLE_TOKEN_URL || GOOGLE_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code"
+      })
+    });
+
+    const token = await tokenRes.json().catch(() => ({}));
+    const info = tokenRes.ok ? isiJwt(token.id_token) : null;
+    const sekarang = Math.floor(Date.now() / 1000);
+
+    if (
+      !info ||
+      info.aud !== env.GOOGLE_CLIENT_ID ||
+      !["accounts.google.com", "https://accounts.google.com"].includes(info.iss) ||
+      !(info.email_verified === true || info.email_verified === "true") ||
+      Number(info.exp) < sekarang
+    ) {
+      console.error("[HISADA] token Google tidak valid", tokenRes.status, token.error || "");
+      return keBeranda(ctx, "gagal");
+    }
+
+    const email = normalEmail(info.email);
+
+    if (!email) {
+      return keBeranda(ctx, "gagal");
+    }
+
+    /* Hubungkan Google ke akun yang sedang login */
+    if (mode === "hubungkan") {
+      const akun = await akunLogin(ctx);
+
+      if (!akun) {
+        return keBeranda(ctx, "sesi");
+      }
+
+      if (await satu(ctx, "SELECT 1 AS ada FROM akun WHERE email = ? AND id <> ?", email, akun.id)) {
+        return keBeranda(ctx, "dipakai");
+      }
+
+      await jalankan(
+        ctx,
+        "UPDATE akun SET email = ?, updated_at = ? WHERE id = ?",
+        email,
+        sekarangWib(),
+        akun.id
+      );
+
+      return keBeranda(ctx, "terhubung");
+    }
+
+    /* Masuk dengan Google: hanya akun yang emailnya sudah terhubung */
+    const akun = await satu(ctx, "SELECT id, status FROM akun WHERE email = ?", email);
+
+    if (!akun) {
+      return keBeranda(ctx, "tidak-terdaftar");
+    }
+
+    if (akun.status !== "approved") {
+      return keBeranda(ctx, akun.status === "pending" ? "menunggu" : "ditolak");
+    }
+
+    await mulaiSesi(ctx, akun.id);
+
+    return keBeranda(ctx, "masuk");
+  } catch (error) {
+    console.error("[HISADA] login Google", error);
+    return keBeranda(ctx, "gagal");
+  }
 }
 
 /* Jenis file dibaca dari isi file, bukan dari nama file */

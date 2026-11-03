@@ -237,6 +237,16 @@ export const MIGRASI = [
           GROUP BY barang_id
        ) p ON p.barang_id = b.id`
     ]
+  },
+  {
+    versi: 2,
+    nama: "login Google",
+    sql: [
+      /* Email Google yang terhubung ke akun (huruf kecil semua).
+         Satu email hanya boleh terhubung ke satu akun. */
+      `ALTER TABLE akun ADD COLUMN email TEXT`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_akun_email ON akun (email)`
+    ]
   }
 ];
 
