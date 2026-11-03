@@ -1,71 +1,110 @@
-# Cara Pasang — HISADA Inventaris (PHP + MySQL)
+# Cara Pasang — HISADA Inventaris (Cloudflare Workers + D1)
 
-Versi ini menyimpan semua data di **database MySQL di server**, bukan di browser. Jadi semua bagian bisa memakai HP/laptop masing-masing, dan Admin melihat data semuanya.
+Aplikasi ini berjalan di **Cloudflare Workers**: tampilan (folder `public/`) dan API (`src/worker.js`) ada di satu Worker, dan semua data, termasuk foto/PDF bukti, disimpan di database **D1**. Tidak perlu hosting PHP atau MySQL.
 
-> GitHub Pages **tidak bisa** menjalankan PHP. Versi ini harus dipasang di hosting yang mendukung PHP + MySQL (cPanel, server pondok) atau XAMPP untuk uji.
+Paket **gratis** Cloudflare sudah cukup: 100.000 permintaan/hari dan D1 5 GB.
 
-## Kebutuhan
-- PHP 7.4 atau lebih baru, dengan ekstensi `pdo_mysql` dan `mbstring` (biasanya sudah ada)
-- MySQL 8.0.16+ atau MariaDB 10.2+
-
-## Isi folder
+## Isi repo
 
 ```
-index.html, style.css, script.js, animasi.js, image1.png   ← tampilan
-api/index.php            ← semua aksi (login, barang, pinjam, akun)
-api/inti.php             ← fungsi dasar (database, session)
-api/dokumentasi.php      ← upload & tampil bukti (foto/PDF/link)
-api/config.example.php   ← contoh pengaturan database
-database/01_skema.sql    ← tabel & view
-database/02_trigger_opsional.sql ← penjaga stok tambahan (opsional)
-database/03_dokumentasi.sql      ← tabel bukti / dokumentasi
-uploads/                 ← dibuat otomatis saat bukti pertama di-upload
+public/            ← tampilan: index.html, style.css, script.js, animasi.js, image1.png
+src/worker.js      ← API (login, barang, peminjaman, akun, bukti)
+src/skema.js       ← tabel D1, dibuat otomatis saat pertama dibuka
+wrangler.jsonc     ← pengaturan Worker (nama, database D1, keamanan password)
+package.json       ← alat wrangler untuk deploy
 ```
 
-## Langkah di cPanel
+## 1. Siapkan database D1
 
-1. **Buat database.** cPanel → *MySQL® Databases* → buat database (mis. `hisada_inventaris`) dan user-nya, lalu tambahkan user ke database dengan *ALL PRIVILEGES*.
-2. **Impor tabel.** cPanel → *phpMyAdmin* → pilih database tadi → tab **Import** → pilih `database/01_skema.sql` → **Go**. Ulangi untuk `02_trigger_opsional.sql`, lalu `03_dokumentasi.sql`. Kalau `02` ditolak (error *TRIGGER* / *SUPER privilege*), lewati saja, karena aturan stok tetap dijaga oleh PHP. `03` wajib diimpor untuk fitur bukti.
-3. **Upload file.** cPanel → *File Manager* → `public_html` (atau subfolder, mis. `public_html/inventaris`). Upload semua file dan folder di atas.
-4. **Atur koneksi.** Di folder `api/`, salin `config.example.php` menjadi **`config.php`**, lalu isi nama database, user, dan password dari langkah 1. Kalau website sudah memakai `https`, ubah `cookie_secure` menjadi `true`.
-5. **Buka website.** Yang pertama muncul adalah layar **Buat Akun Admin**. Buat admin, lalu login.
+1. Login ke [dash.cloudflare.com](https://dash.cloudflare.com) → **Storage & Databases** → **D1 SQL Database** → **Create**.
+2. Beri nama `hisada-inventaris` → **Create**.
+3. Salin **Database ID**-nya, lalu pastikan sama dengan `database_id` di `wrangler.jsonc`. Kalau beda, ganti di file itu dan commit.
 
-## Uji di XAMPP (laptop)
+> Database ID **bukan** password. Tanpa login ke akun Cloudflare pemiliknya, ID ini tidak bisa dipakai siapa pun.
+> Worker dan database D1 **harus berada di akun Cloudflare yang sama**.
 
-1. Nyalakan **Apache** dan **MySQL** di XAMPP Control Panel.
-2. Salin folder ini ke `C:\xampp\htdocs\hisada`.
-3. Buka `http://localhost/phpmyadmin`, buat database `hisada_inventaris`, lalu impor ketiga file SQL secara berurutan (`01`, `02`, `03`).
-4. Salin `api/config.example.php` → `api/config.php` (isi bawaannya sudah cocok untuk XAMPP: user `root`, password kosong).
-5. Buka `http://localhost/hisada`.
+Tabel tidak perlu dibuat manual. Semuanya dibuat otomatis saat website pertama kali dibuka.
 
-## Dokumentasi / bukti
+## 2. Deploy Worker
 
-- **Barang:** foto (JPG/PNG/WebP). **Peminjaman:** foto, PDF, atau link (Google Drive, dll.). Maksimal 2 MB per file. Foto otomatis dikecilkan di browser sebelum di-upload.
-- Setiap bukti punya **tanggal dokumentasi** (bisa diubah, tidak boleh setelah hari ini), keterangan, serta nama pengunggah dan waktu upload yang tercatat otomatis.
-- File disimpan di folder `uploads/` dan **tidak bisa dibuka langsung**. File hanya bisa dibuka setelah login, dan hanya oleh bagian pemiliknya atau Admin.
-- Bukti ikut terhapus kalau barang atau peminjamannya dihapus.
-- **Sudah memasang versi sebelumnya?** Cukup impor `database/03_dokumentasi.sql` (data lama tidak berubah), lalu upload `index.html`, `script.js`, `style.css`, dan folder `api/` yang baru.
-- Kalau upload selalu gagal: pastikan folder aplikasi bisa ditulisi (izin 755), dan `upload_max_filesize` PHP di cPanel (*Select PHP Version → Options*) minimal `2M`.
+### Cara A — otomatis dari GitHub (disarankan)
 
-## Aturan stok
+Setiap kali repo di-push, website langsung ikut terbarui.
 
-- **Total** = Baik + Kurang Baik + Rusak Berat + Hilang (jumlah keseluruhan yang tercatat).
-- **Bisa dipinjam** = hanya kondisi **Baik**, dikurangi yang sedang dipinjam.
-- **Memperbarui dari versi sebelumnya?** Impor ulang `database/01_skema.sql` dan `02_trigger_opsional.sql` di phpMyAdmin supaya view dan trigger memakai aturan ini. Data barang, akun, dan peminjaman tidak berubah.
+1. Dashboard Cloudflare → **Workers & Pages** → **Create** → **Import a repository**.
+2. Hubungkan akun GitHub, lalu pilih repo `Amaru`.
+3. Isi pengaturannya:
+   - **Project name:** `hisada-inventaris` (harus sama dengan `name` di `wrangler.jsonc`)
+   - **Build command:** dikosongkan
+   - **Deploy command:** `npx wrangler deploy`
+4. Klik **Save and Deploy**. Setelah selesai, alamatnya muncul, misalnya `https://hisada-inventaris.<akun>.workers.dev`.
+
+### Cara B — dari laptop
+
+Butuh [Node.js](https://nodejs.org) versi LTS.
+
+```bash
+npm install
+npx wrangler login      # buka browser, izinkan akses akun Cloudflare
+npx wrangler deploy
+```
+
+## 3. Mulai pakai
+
+Buka alamat Worker-nya. Yang pertama muncul adalah layar **Buat Akun Admin**. Buat admin, lalu login. Akun bagian mendaftar lewat **Sign Up**, lalu disetujui Admin di menu **Manajemen Akun**.
+
+## Pengaturan penting di `wrangler.jsonc`
+
+| Pengaturan | Isi | Keterangan |
+|---|---|---|
+| `name` | `hisada-inventaris` | Nama Worker |
+| `database_id` | ID database D1 | Dari langkah 1 |
+| `PBKDF2_ITERASI` | `10000` | Kekuatan hash password. 10.000 aman untuk paket **gratis** (batas CPU 10 ms). Di paket berbayar (Workers Paid) bisa dinaikkan sampai `100000`; password lama ikut diperkuat otomatis saat pemiliknya login. |
+
+## Domain sendiri (opsional)
+
+Supaya bisa dibuka lewat `amar.web-id.id`: domainnya harus dikelola DNS Cloudflare dulu. Setelah itu, buka Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain**.
+
+## Bukti (foto / PDF / link)
+
+- **Barang:** foto (JPG/PNG/WebP). **Peminjaman:** foto, PDF, atau link.
+- Maksimal **1,5 MB per file** (batas baris D1 2 MB). Foto otomatis dikecilkan di browser, jadi biasanya jauh di bawah itu.
+- File disimpan di D1 dan hanya bisa dibuka setelah login, oleh bagian pemiliknya atau Admin.
 
 ## Keamanan
 
-- **`api/config.php` berisi password database.** Jangan di-upload ke GitHub, karena sudah masuk `.gitignore`.
-- Password akun disimpan dengan `password_hash()` (bcrypt), tidak bisa dibaca siapa pun termasuk Admin.
-- Login memakai cookie session `HttpOnly`, sehingga tidak bisa dicuri lewat JavaScript.
-- Setiap aksi dicek di server: akun bagian hanya bisa melihat dan mengubah data bagiannya sendiri, walaupun ada yang mencoba memanggil API langsung.
-- File `.htaccess` mencegah file SQL dan `config.php` dibuka dari browser (berlaku di Apache/cPanel).
-- **Pakai https** di hosting (cPanel biasanya menyediakan SSL gratis lewat *AutoSSL*).
+- Password disimpan dengan PBKDF2-SHA256 + salt acak, tidak bisa dibaca siapa pun termasuk Admin.
+- Login memakai cookie `HttpOnly` + `Secure` (tidak bisa dicuri lewat JavaScript), dan sesi berlaku 30 hari.
+- Setiap aksi dicek di server: akun bagian hanya bisa melihat dan mengubah data bagiannya sendiri.
+- Aturan stok dijaga dua kali, di `worker.js` dan oleh trigger D1: yang bisa dipinjam hanya kondisi **Baik**.
+- Kode server (`src/`, `wrangler.jsonc`) tidak bisa diunduh dari website. Hanya isi `public/` yang tampil.
 
 ## Lupa password Admin
 
-Buka phpMyAdmin → tabel `akun` → hapus baris yang `role`-nya `admin`. Buka website lagi, maka layar **Buat Akun Admin** akan muncul kembali. Data barang dan peminjaman tidak ikut terhapus.
+Dashboard Cloudflare → D1 → `hisada-inventaris` → **Console**, lalu jalankan:
+
+```sql
+DELETE FROM akun WHERE role = 'admin';
+```
+
+Buka website lagi, maka layar **Buat Akun Admin** muncul kembali. Data barang dan peminjaman tidak ikut terhapus.
+
+## Cek data langsung
+
+Di **Console** D1 bisa dijalankan, misalnya:
+
+```sql
+SELECT * FROM v_stok_barang;          -- stok, dipinjam, tersedia per barang
+SELECT kode, peminjam, status FROM peminjaman;
+```
+
+## Uji di laptop
+
+```bash
+npm install
+npx wrangler dev        # buka http://localhost:8787 (database D1 lokal, terpisah dari yang online)
+```
 
 ## Data lama
 
-Data yang sekarang ada di versi GitHub Pages tersimpan di browser masing-masing (localStorage), jadi **tidak otomatis pindah** ke database. Barang perlu diinput ulang, atau dibuat fitur impor terpisah.
+Data dari versi sebelumnya (MySQL di cPanel, atau localStorage di GitHub Pages) **tidak otomatis pindah** ke D1, sehingga barang perlu diinput ulang.

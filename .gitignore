@@ -1,5 +1,6 @@
-# Berisi password database — jangan di-upload
-api/config.php
+# Dibuat otomatis oleh npm / wrangler
+node_modules/
+.wrangler/
 
-# File bukti yang di-upload pengguna
-uploads/
+# Rahasia untuk uji lokal
+.dev.vars

@@ -1,0 +1,276 @@
+/* =========================================================
+   SKEMA DATABASE D1 (SQLite)
+   ---------------------------------------------------------
+   Dijalankan otomatis oleh worker.js pada permintaan pertama.
+   Setiap migrasi hanya jalan sekali (dicatat di _versi_skema).
+   Menambah perubahan? Tambahkan migrasi BARU di bawah,
+   jangan mengubah migrasi yang sudah ada.
+   ========================================================= */
+
+/* Waktu sekarang dalam WIB, format "YYYY-MM-DD HH:MM:SS" */
+const SEKARANG_WIB = "(datetime('now', '+7 hours'))";
+
+export const MIGRASI = [
+  {
+    versi: 1,
+    nama: "skema awal",
+    sql: [
+      /* ---------- Bagian ---------- */
+      `CREATE TABLE IF NOT EXISTS bagian (
+        id   INTEGER PRIMARY KEY,
+        kode TEXT NOT NULL UNIQUE,      -- awalan nomor barang, mis. LOG
+        nama TEXT NOT NULL UNIQUE
+      )`,
+
+      `INSERT OR IGNORE INTO bagian (id, kode, nama) VALUES
+        (1, 'LOG', 'Logistik'),
+        (2, 'BHS', 'Bahasa'),
+        (3, 'KES', 'Kesehatan'),
+        (4, 'TMR', 'Ta''mir Masjid'),
+        (5, 'KAM', 'Keamanan'),
+        (6, 'PRM', 'Pramuka'),
+        (7, 'OLR', 'Olahraga'),
+        (8, 'DWH', 'Dewan Harian'),
+        (9, 'DAP', 'Dapur'),
+        (10, 'KSN', 'Kesenian')`,
+
+      /* ---------- Akun ---------- */
+      `CREATE TABLE IF NOT EXISTS akun (
+        id            INTEGER PRIMARY KEY,
+        username      TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,          -- PBKDF2-SHA256
+        nama          TEXT NOT NULL,
+        role          TEXT NOT NULL DEFAULT 'bagian'
+                      CHECK (role IN ('admin', 'bagian')),
+        bagian_id     INTEGER REFERENCES bagian (id),
+        status        TEXT NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending', 'approved', 'rejected')),
+        created_at    TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        updated_at    TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+
+        -- Akun bagian wajib punya bagian, Admin tidak
+        CHECK (
+          (role = 'admin'  AND bagian_id IS NULL) OR
+          (role = 'bagian' AND bagian_id IS NOT NULL)
+        )
+      )`,
+
+      /* ---------- Sesi login ---------- */
+      `CREATE TABLE IF NOT EXISTS sesi (
+        token_hash  TEXT PRIMARY KEY,         -- SHA-256 dari token cookie
+        akun_id     INTEGER NOT NULL REFERENCES akun (id) ON DELETE CASCADE,
+        kadaluarsa  TEXT NOT NULL,
+        created_at  TEXT NOT NULL DEFAULT ${SEKARANG_WIB}
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_sesi_akun ON sesi (akun_id)`,
+
+      /* ---------- Barang ---------- */
+      `CREATE TABLE IF NOT EXISTS barang (
+        id                  INTEGER PRIMARY KEY,
+        kode                TEXT NOT NULL UNIQUE,     -- mis. LOG-001
+        bagian_id           INTEGER NOT NULL REFERENCES bagian (id),
+        nama                TEXT NOT NULL CHECK (length(trim(nama)) > 0),
+        jumlah_baik         INTEGER NOT NULL DEFAULT 0 CHECK (jumlah_baik >= 0),
+        jumlah_kurang_baik  INTEGER NOT NULL DEFAULT 0 CHECK (jumlah_kurang_baik >= 0),
+        jumlah_rusak_berat  INTEGER NOT NULL DEFAULT 0 CHECK (jumlah_rusak_berat >= 0),
+        jumlah_hilang       INTEGER NOT NULL DEFAULT 0 CHECK (jumlah_hilang >= 0),
+        keterangan          TEXT,
+        dibuat_oleh         INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        diubah_oleh         INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        created_at          TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        updated_at          TEXT NOT NULL DEFAULT ${SEKARANG_WIB}
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_barang_bagian ON barang (bagian_id)`,
+
+      /* ---------- Peminjaman ---------- */
+      `CREATE TABLE IF NOT EXISTS peminjaman (
+        id               INTEGER PRIMARY KEY,
+        kode             TEXT NOT NULL UNIQUE,        -- mis. PJM-001
+        barang_id        INTEGER REFERENCES barang (id) ON DELETE SET NULL,
+        kode_barang      TEXT,                        -- salinan saat dipinjam
+        nama_barang      TEXT NOT NULL,
+        bagian_id        INTEGER NOT NULL REFERENCES bagian (id),
+        jumlah           INTEGER NOT NULL CHECK (jumlah > 0),
+        peminjam         TEXT NOT NULL,
+        waktu_pinjam     TEXT NOT NULL,               -- "YYYY-MM-DD HH:MM:SS" WIB
+        rencana_kembali  TEXT,                        -- "YYYY-MM-DD"
+        status           TEXT NOT NULL DEFAULT 'Dipinjam'
+                         CHECK (status IN ('Dipinjam', 'Dikembalikan')),
+        waktu_kembali    TEXT,
+        keterangan       TEXT,
+        dicatat_oleh     INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        created_at       TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        updated_at       TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+
+        CHECK (
+          rencana_kembali IS NULL OR
+          rencana_kembali >= substr(waktu_pinjam, 1, 10)
+        ),
+
+        CHECK (
+          (status = 'Dipinjam'     AND waktu_kembali IS NULL) OR
+          (status = 'Dikembalikan' AND waktu_kembali IS NOT NULL
+                                   AND waktu_kembali >= waktu_pinjam)
+        )
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_peminjaman_barang ON peminjaman (barang_id, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_peminjaman_bagian ON peminjaman (bagian_id)`,
+
+      /* ---------- Dokumentasi / bukti ---------- */
+      `CREATE TABLE IF NOT EXISTS dokumentasi (
+        id             INTEGER PRIMARY KEY,
+        barang_id      INTEGER REFERENCES barang (id) ON DELETE CASCADE,
+        peminjaman_id  INTEGER REFERENCES peminjaman (id) ON DELETE CASCADE,
+        tipe           TEXT NOT NULL CHECK (tipe IN ('gambar', 'file', 'link')),
+        nama_asli      TEXT,
+        mime           TEXT,
+        ukuran         INTEGER,
+        url            TEXT,
+        tanggal        TEXT NOT NULL,                 -- tanggal dokumentasi
+        keterangan     TEXT,
+        diunggah_oleh  INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        created_at     TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+
+        -- Milik barang ATAU peminjaman (tepat satu)
+        CHECK ((barang_id IS NULL) <> (peminjaman_id IS NULL)),
+
+        -- Link wajib punya url, upload tidak
+        CHECK (
+          (tipe = 'link' AND url IS NOT NULL) OR
+          (tipe IN ('gambar', 'file') AND url IS NULL)
+        )
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_dok_barang ON dokumentasi (barang_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_dok_peminjaman ON dokumentasi (peminjaman_id)`,
+
+      /* Isi file disimpan terpisah supaya daftar bukti tetap ringan */
+      `CREATE TABLE IF NOT EXISTS dokumentasi_file (
+        dokumentasi_id  INTEGER PRIMARY KEY
+                        REFERENCES dokumentasi (id) ON DELETE CASCADE,
+        isi             BLOB NOT NULL
+      )`,
+
+      /* ---------- Penjaga stok (sama dengan aturan di worker.js) ----------
+         Hanya barang kondisi Baik yang bisa dipinjam. */
+      `CREATE TRIGGER IF NOT EXISTS trg_peminjaman_cek_stok_tambah
+       BEFORE INSERT ON peminjaman
+       FOR EACH ROW
+       WHEN NEW.barang_id IS NOT NULL AND NEW.status = 'Dipinjam'
+         AND NEW.jumlah > (
+           SELECT jumlah_baik FROM barang WHERE id = NEW.barang_id
+         ) - (
+           SELECT COALESCE(SUM(jumlah), 0) FROM peminjaman
+            WHERE barang_id = NEW.barang_id AND status = 'Dipinjam'
+         )
+       BEGIN
+         SELECT RAISE(ABORT, 'Stok tidak cukup untuk dipinjam.');
+       END`,
+
+      `CREATE TRIGGER IF NOT EXISTS trg_peminjaman_cek_stok_ubah
+       BEFORE UPDATE OF barang_id, jumlah, status ON peminjaman
+       FOR EACH ROW
+       WHEN NEW.barang_id IS NOT NULL AND NEW.status = 'Dipinjam'
+         AND NEW.jumlah > (
+           SELECT jumlah_baik FROM barang WHERE id = NEW.barang_id
+         ) - (
+           SELECT COALESCE(SUM(jumlah), 0) FROM peminjaman
+            WHERE barang_id = NEW.barang_id AND status = 'Dipinjam'
+              AND id <> OLD.id
+         )
+       BEGIN
+         SELECT RAISE(ABORT, 'Stok tidak cukup untuk dipinjam.');
+       END`,
+
+      `CREATE TRIGGER IF NOT EXISTS trg_barang_pindah_saat_dipinjam
+       BEFORE UPDATE OF bagian_id ON barang
+       FOR EACH ROW
+       WHEN NEW.bagian_id <> OLD.bagian_id AND EXISTS (
+         SELECT 1 FROM peminjaman
+          WHERE barang_id = OLD.id AND status = 'Dipinjam'
+       )
+       BEGIN
+         SELECT RAISE(ABORT, 'Barang masih dipinjam, kembalikan dulu sebelum pindah bagian.');
+       END`,
+
+      `CREATE TRIGGER IF NOT EXISTS trg_barang_baik_kurang_dari_dipinjam
+       BEFORE UPDATE OF jumlah_baik ON barang
+       FOR EACH ROW
+       WHEN NEW.jumlah_baik < (
+         SELECT COALESCE(SUM(jumlah), 0) FROM peminjaman
+          WHERE barang_id = OLD.id AND status = 'Dipinjam'
+       )
+       BEGIN
+         SELECT RAISE(ABORT, 'Jumlah Baik tidak boleh kurang dari jumlah yang dipinjam.');
+       END`,
+
+      `CREATE TRIGGER IF NOT EXISTS trg_barang_hapus_saat_dipinjam
+       BEFORE DELETE ON barang
+       FOR EACH ROW
+       WHEN EXISTS (
+         SELECT 1 FROM peminjaman
+          WHERE barang_id = OLD.id AND status = 'Dipinjam'
+       )
+       BEGIN
+         SELECT RAISE(ABORT, 'Barang masih dipinjam, kembalikan dulu sebelum dihapus.');
+       END`,
+
+      /* ---------- View untuk dicek di dashboard D1 ---------- */
+      `CREATE VIEW IF NOT EXISTS v_stok_barang AS
+       SELECT
+         b.id, b.kode, b.nama, bg.nama AS nama_bagian,
+         b.jumlah_baik, b.jumlah_kurang_baik,
+         b.jumlah_rusak_berat, b.jumlah_hilang,
+         b.jumlah_baik + b.jumlah_kurang_baik
+           + b.jumlah_rusak_berat + b.jumlah_hilang AS total,
+         COALESCE(p.dipinjam, 0) AS dipinjam,
+         MAX(b.jumlah_baik - COALESCE(p.dipinjam, 0), 0) AS tersedia
+       FROM barang b
+       JOIN bagian bg ON bg.id = b.bagian_id
+       LEFT JOIN (
+         SELECT barang_id, SUM(jumlah) AS dipinjam
+           FROM peminjaman
+          WHERE status = 'Dipinjam'
+          GROUP BY barang_id
+       ) p ON p.barang_id = b.id`
+    ]
+  }
+];
+
+/* Jalankan migrasi yang belum pernah dijalankan */
+export async function siapkanSkema(db) {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS _versi_skema (
+        versi      INTEGER PRIMARY KEY,
+        nama       TEXT NOT NULL,
+        dijalankan TEXT NOT NULL DEFAULT ${SEKARANG_WIB}
+      )`
+    )
+    .run();
+
+  const sudah = await db
+    .prepare("SELECT versi FROM _versi_skema")
+    .all();
+
+  const versiSudah = new Set(
+    sudah.results.map(baris => baris.versi)
+  );
+
+  for (const migrasi of MIGRASI) {
+    if (versiSudah.has(migrasi.versi)) {
+      continue;
+    }
+
+    /* Satu batch = satu transaksi: semua berhasil atau batal semua */
+    await db.batch([
+      ...migrasi.sql.map(sql => db.prepare(sql)),
+      db
+        .prepare("INSERT OR IGNORE INTO _versi_skema (versi, nama) VALUES (?, ?)")
+        .bind(migrasi.versi, migrasi.nama)
+    ]);
+  }
+}

@@ -1,4 +1,0 @@
-# Hanya index.php yang boleh dibuka langsung
-<FilesMatch "^(inti|dokumentasi|config|config\.example)\.php$">
-  Require all denied
-</FilesMatch>

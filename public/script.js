@@ -1,5 +1,5 @@
 /* =========================================================
-   HISADA INVENTARIS V5 (data di server PHP + MySQL)
+   HISADA INVENTARIS V6 (Cloudflare Worker + D1)
    ========================================================= */
 
 "use strict";
@@ -40,7 +40,7 @@ let serverData = {
 let docTarget = null;
 
 /* Batas ukuran file bukti (sama dengan server) */
-const MAX_PROOF_SIZE = 2 * 1024 * 1024;
+const MAX_PROOF_SIZE = 1.5 * 1024 * 1024;
 
 /* Sudah ada akun Admin di database? */
 let adminExists = true;
@@ -1648,7 +1648,7 @@ async function uploadProof(parentType, parentId, proof) {
 
     if (file.size > MAX_PROOF_SIZE) {
       throw new Error(
-        "File terlalu besar. Maksimal 2 MB."
+        "File terlalu besar. Maksimal 1,5 MB."
       );
     }
 
@@ -1843,7 +1843,7 @@ function openDocModal(parentType, parentId) {
     "docFileHint",
     isItem
       ? "JPG, PNG, atau WebP. Foto otomatis dikecilkan."
-      : "Foto (JPG, PNG, WebP) atau PDF, maksimal 2 MB."
+      : "Foto (JPG, PNG, WebP) atau PDF, maksimal 1,5 MB."
   );
 
   toggleProofKind("data-doc-kind", "upload");

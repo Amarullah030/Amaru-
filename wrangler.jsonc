@@ -1,0 +1,40 @@
+/* =========================================================
+   KONFIGURASI CLOUDFLARE WORKER — HISADA INVENTARIS
+   Panduan lengkap: CARA-PASANG.md
+   ========================================================= */
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hisada-inventaris",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-06-01",
+
+  /* Tampilan (HTML/CSS/JS) dari folder public/.
+     Alamat /api/... selalu ditangani worker.js dulu. */
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api", "/api/*"]
+  },
+
+  /* Database D1. database_id = ID database di dashboard Cloudflare
+     (Storage & Databases → D1). Ini ID, bukan password. */
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hisada-inventaris",
+      "database_id": "438b5049-98da-4ca6-b263-d1fb0f39abd5"
+    }
+  ],
+
+  /* Kekuatan hash password (1.000 – 100.000).
+     10.000 aman untuk paket Workers GRATIS (batas CPU 10 ms).
+     Paket berbayar? Naikkan ke 100000; password lama ikut
+     diperkuat otomatis saat pemiliknya login. */
+  "vars": {
+    "PBKDF2_ITERASI": "10000"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}
