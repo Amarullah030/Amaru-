@@ -381,6 +381,21 @@
             <button
                 type="button"
                 class="nav-link"
+                data-target="events"
+            >
+                🎪
+                <span>Fasilitas Acara</span>
+                <span
+                    id="eventsBadge"
+                    class="nav-badge hidden"
+                    title="Barang menunggu persetujuan bagianmu"
+                >0</span>
+            </button>
+
+
+            <button
+                type="button"
+                class="nav-link"
                 data-target="accounts"
                 data-admin-only
             >
@@ -880,6 +895,96 @@
 
 
                         <tbody id="loanTableBody">
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- =================================================
+             FASILITAS ACARA
+        ================================================== -->
+
+        <section
+            class="page content-page hidden"
+            data-section="events"
+        >
+
+            <div class="section-card">
+
+                <div class="section-header">
+
+                    <div>
+
+                        <h2>
+                            Fasilitas Acara
+                        </h2>
+
+                        <p>
+                            Pesan tenda, sound system, karpet, kursi, dan
+                            sarpras lain untuk acara pesantren
+                        </p>
+
+                    </div>
+
+
+                    <button
+                        type="button"
+                        id="addEventButton"
+                        class="primary-btn"
+                    >
+                        + Pesan Fasilitas
+                    </button>
+
+                </div>
+
+
+                <div class="filter-bar">
+
+                    <select
+                        id="eventFilter"
+                        aria-label="Filter acara"
+                    >
+                        <option value="">Semua acara</option>
+                        <option value="perlu">Perlu tindakan saya</option>
+                        <option value="Diajukan">Diajukan</option>
+                        <option value="Disetujui">Disetujui</option>
+                        <option value="Diambil">Diambil</option>
+                        <option value="Selesai">Selesai</option>
+                        <option value="Ditolak">Ditolak</option>
+                        <option value="Dibatalkan">Dibatalkan</option>
+                    </select>
+
+                </div>
+
+
+                <div class="table-wrapper">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Kode</th>
+                                <th>Acara</th>
+                                <th>Tanggal</th>
+                                <th>Lokasi</th>
+                                <th>Pemesan</th>
+                                <th>Barang</th>
+                                <th>Status</th>
+                                <th>Aksi</th>
+                            </tr>
+
+                        </thead>
+
+
+                        <tbody id="eventTableBody">
 
                         </tbody>
 
@@ -1471,6 +1576,257 @@
 
 
 <!-- =====================================================
+     MODAL PESAN FASILITAS ACARA
+====================================================== -->
+
+<div
+    id="eventModal"
+    class="modal hidden"
+>
+
+    <div class="modal-card event-card">
+
+        <div class="modal-header">
+
+            <div>
+
+                <h2>
+                    🎪 Pesan Fasilitas Acara
+                </h2>
+
+                <p>
+                    Barang dari semua bagian, disetujui oleh bagian pemiliknya
+                </p>
+
+            </div>
+
+
+            <button
+                type="button"
+                class="modal-close"
+                onclick="closeEventModal()"
+            >
+                ×
+            </button>
+
+        </div>
+
+
+        <form id="eventForm">
+
+            <div class="form-grid">
+
+                <div class="form-group full">
+
+                    <label for="eventName">
+                        Nama Acara
+                    </label>
+
+                    <input
+                        type="text"
+                        id="eventName"
+                        maxlength="150"
+                        placeholder="mis. Pengajian Akbar Maulid Nabi"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="eventType">
+                        Jenis Acara
+                    </label>
+
+                    <select id="eventType" required></select>
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="eventLocation">
+                        Lokasi
+                    </label>
+
+                    <input
+                        type="text"
+                        id="eventLocation"
+                        maxlength="150"
+                        placeholder="mis. Lapangan utama"
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="eventStart">
+                        Tanggal Mulai
+                    </label>
+
+                    <input
+                        type="date"
+                        id="eventStart"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="eventEnd">
+                        Tanggal Selesai
+                    </label>
+
+                    <input
+                        type="date"
+                        id="eventEnd"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group full">
+
+                    <label for="eventOrganizer">
+                        Penanggung Jawab
+                    </label>
+
+                    <input
+                        type="text"
+                        id="eventOrganizer"
+                        maxlength="100"
+                        placeholder="Nama panitia / ketua acara"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group full">
+
+                    <label for="eventNote">
+                        Catatan
+                    </label>
+
+                    <textarea
+                        id="eventNote"
+                        rows="2"
+                        placeholder="mis. Tenda dipasang H-1 sore"
+                    ></textarea>
+
+                </div>
+
+
+                <div class="form-group full proof-group">
+
+                    <label for="eventItemSearch">
+                        📦 Pilih Barang
+                        <small>(stok dihitung untuk tanggal acara)</small>
+                    </label>
+
+                    <input
+                        type="search"
+                        id="eventItemSearch"
+                        placeholder="🔍 Cari: tenda, sound, karpet, kursi…"
+                        autocomplete="off"
+                    >
+
+                    <div
+                        id="eventCatalog"
+                        class="event-catalog"
+                    ></div>
+
+                    <small
+                        id="eventPickedInfo"
+                        class="proof-hint"
+                    ></small>
+
+                </div>
+
+            </div>
+
+
+            <div class="modal-actions">
+
+                <button
+                    type="button"
+                    class="secondary-btn"
+                    onclick="closeEventModal()"
+                >
+                    Batal
+                </button>
+
+
+                <button
+                    type="submit"
+                    class="primary-btn"
+                >
+                    Ajukan Pesanan
+                </button>
+
+            </div>
+
+        </form>
+
+    </div>
+
+</div>
+
+
+<!-- =====================================================
+     MODAL DETAIL ACARA
+====================================================== -->
+
+<div
+    id="eventDetailModal"
+    class="modal hidden"
+>
+
+    <div class="modal-card event-card">
+
+        <div class="modal-header">
+
+            <div>
+
+                <h2 id="eventDetailTitle">
+                    Acara
+                </h2>
+
+                <p id="eventDetailSubtitle"></p>
+
+            </div>
+
+
+            <button
+                type="button"
+                class="modal-close"
+                onclick="closeEventDetail()"
+            >
+                ×
+            </button>
+
+        </div>
+
+
+        <div id="eventDetailBody"></div>
+
+
+        <div
+            id="eventDetailActions"
+            class="modal-actions"
+        ></div>
+
+    </div>
+
+</div>
+
+
+<!-- =====================================================
      MODAL DOKUMENTASI / BUKTI
 ====================================================== -->
 
@@ -1642,6 +1998,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.2/anime.min.js"></script>
 <script src="animasi.js"></script>
 <script src="script.js"></script>
+<script src="acara.js"></script>
 
 </body>
 </html>

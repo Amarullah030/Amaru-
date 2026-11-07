@@ -33,7 +33,8 @@ let serverData = {
   barang: [],
   peminjaman: [],
   akunBagian: [],
-  dokumentasi: []
+  dokumentasi: [],
+  acara: []
 };
 
 /* Modal dokumentasi yang sedang dibuka */
@@ -224,7 +225,7 @@ function getUserDept() {
 ========================= */
 
 /* Panggil API PHP. Kalau gagal, lempar Error berisi pesan server. */
-async function api(aksi, data = null) {
+async function api(aksi, data = null, query = null) {
   const options = {
     method: data ? "POST" : "GET",
     credentials: "same-origin",
@@ -250,7 +251,7 @@ async function api(aksi, data = null) {
 
   try {
     response = await fetch(
-      `${API_URL}?aksi=${encodeURIComponent(aksi)}`,
+      `${API_URL}?aksi=${encodeURIComponent(aksi)}${query ? "&" + new URLSearchParams(query) : ""}`,
       options
     );
   } catch (error) {
@@ -294,7 +295,8 @@ async function refreshData() {
     barang: result.barang || [],
     peminjaman: result.peminjaman || [],
     akunBagian: result.akunBagian || [],
-    dokumentasi: result.dokumentasi || []
+    dokumentasi: result.dokumentasi || [],
+    acara: result.acara || []
   };
 }
 
@@ -317,6 +319,7 @@ function renderAll() {
   renderDashboard();
   renderInventory();
   renderLoans();
+  renderEvents();
   renderAccounts();
 }
 
@@ -345,7 +348,8 @@ async function logout() {
     barang: [],
     peminjaman: [],
     akunBagian: [],
-    dokumentasi: []
+    dokumentasi: [],
+    acara: []
   };
 
   setValue("inventorySearch", "");
@@ -422,7 +426,8 @@ function availableCount(item, ignoreLoanId = null) {
   return Math.max(
     0,
     normalizeNumber(item.good) -
-      borrowedCount(item.id, ignoreLoanId)
+      borrowedCount(item.id, ignoreLoanId) -
+      eventReservedFromToday(item.id)
   );
 }
 
@@ -523,6 +528,10 @@ function showSection(section) {
 
   if (section === "loans") {
     renderLoans();
+  }
+
+  if (section === "events") {
+    renderEvents();
   }
 
   if (section === "accounts") {
@@ -2865,6 +2874,7 @@ async function init() {
   setupInventoryFilter();
   setupModalOutsideClick();
   setupDocForms();
+  setupEvents();
 
   startClock();
 

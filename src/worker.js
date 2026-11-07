@@ -17,6 +17,7 @@
    ========================================================= */
 
 import { siapkanSkema } from "./skema.js";
+import { buatAksiAcara } from "./acara.js";
 
 const NAMA_COOKIE = "hisada_sesi";
 const UMUR_SESI_HARI = 30;
@@ -75,13 +76,14 @@ const PESAN_TRIGGER = [
   "Barang masih dipinjam, kembalikan dulu sebelum dihapus."
 ];
 
-const AKSI_GET = ["status", "data", "file"];
+const AKSI_GET = ["status", "data", "file", "katalog_acara"];
 const AKSI_POST = [
   "setup_admin", "login", "logout", "daftar",
   "barang_simpan", "barang_hapus",
   "pinjam_simpan", "pinjam_kembali", "pinjam_hapus",
   "akun_status", "akun_email", "google_lepas",
-  "dok_tambah", "dok_hapus"
+  "dok_tambah", "dok_hapus",
+  "acara_simpan", "acara_item", "acara_kembali", "acara_batal", "acara_hapus"
 ];
 
 async function pastikanSkema(env) {
@@ -824,7 +826,9 @@ const AKSI = {
       barang: barang.map(barangPublik),
       peminjaman: pinjam.map(pinjamPublik),
       akunBagian,
-      dokumentasi: dokumentasi.map(dokPublik)
+      dokumentasi: dokumentasi.map(dokPublik),
+      /* Acara dilihat semua akun (jadwal bersama) */
+      acara: await ACARA.daftarAcara(ctx)
     };
   },
 
@@ -899,11 +903,16 @@ const AKSI = {
       gagal("Akses ditolak.", 403);
     }
 
-    const dipinjam = await jumlahDipinjam(ctx, id);
+    /* Yang keluar = pinjaman biasa + barang acara yang sudah diambil */
+    const dipinjam = await ACARA.barangKeluar(ctx, id);
     const pindah = Number(lama.bagian_id) !== Number(bagianId);
 
     if (dipinjam > 0 && pindah) {
       gagal(`Barang ini masih dipinjam ${dipinjam} unit. Kembalikan dulu sebelum pindah bagian.`);
+    }
+
+    if (pindah && await ACARA.adaPesananAcara(ctx, id)) {
+      gagal("Barang ini sedang dipesan untuk acara. Selesaikan atau tolak pesanannya dulu sebelum pindah bagian.");
     }
 
     /* Yang dipinjam selalu diambil dari stok Baik */
@@ -942,10 +951,14 @@ const AKSI = {
       gagal("Akses ditolak.", 403);
     }
 
-    const dipinjam = await jumlahDipinjam(ctx, id);
+    const dipinjam = await ACARA.barangKeluar(ctx, id);
 
     if (dipinjam > 0) {
       gagal(`Barang ini masih dipinjam ${dipinjam} unit. Kembalikan dulu sebelum dihapus.`);
+    }
+
+    if (await ACARA.adaPesananAcara(ctx, id)) {
+      gagal("Barang ini sedang dipesan untuk acara. Selesaikan atau tolak pesanannya dulu sebelum dihapus.");
     }
 
     /* Bukti + isi file ikut terhapus (ON DELETE CASCADE) */
@@ -989,9 +1002,12 @@ const AKSI = {
     /* Cek stok (hanya kondisi Baik), kecuali pinjaman yang sudah
        dikembalikan. Trigger di D1 menjaga lagi kalau bersamaan. */
     if (!lama || lama.status !== "Dikembalikan") {
+      /* Dihitung untuk rentang pinjam: tanggal pinjam s.d. rencana kembali
+         (tanpa rencana = sampai kapan pun), termasuk pesanan acara */
       const tersedia = Math.max(
         0,
-        barang.jumlah_baik - (await jumlahDipinjam(ctx, barangId, id))
+        barang.jumlah_baik -
+          (await ACARA.stokTerpakai(ctx, barangId, waktu.slice(0, 10), rencana || "9999-12-31", { pinjam: id }))
       );
 
       if (jumlah > tersedia) {
@@ -1205,22 +1221,19 @@ const AKSI = {
 };
 
 
+/* Fitur Pinjam-Pakai Fasilitas Acara (src/acara.js) */
+const ACARA = buatAksiAcara({
+  gagal, satu, semua, jalankan, teks, angka, tanggalDb,
+  sekarangWib, hariIniWib, wajibLogin, wajibAdmin, isAdmin,
+  bolehAkses, waktuJs
+});
+
+Object.assign(AKSI, ACARA.aksi);
+
+
 /* =========================================================
    FUNGSI PEMBANTU AKSI
    ========================================================= */
-
-async function jumlahDipinjam(ctx, barangId, abaikanPinjamId = 0) {
-  const baris = await satu(
-    ctx,
-    `SELECT COALESCE(SUM(jumlah), 0) AS total
-       FROM peminjaman
-      WHERE barang_id = ? AND status = 'Dipinjam' AND id <> ?`,
-    barangId,
-    abaikanPinjamId
-  );
-
-  return Number(baris.total);
-}
 
 /* Pinjaman + cek boleh diakses akun ini */
 async function ambilPinjaman(ctx, akun, id) {

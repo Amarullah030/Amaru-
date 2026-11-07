@@ -7,8 +7,9 @@ Paket **gratis** Cloudflare sudah cukup: 100.000 permintaan/hari dan D1 5 GB.
 ## Isi repo
 
 ```
-public/            ← tampilan: index.html, style.css, script.js, animasi.js, image1.png
+public/            ← tampilan: index.html, style.css, script.js, acara.js, animasi.js, image1.png
 src/worker.js      ← API (login, barang, peminjaman, akun, bukti)
+src/acara.js       ← fitur pinjam-pakai fasilitas acara
 src/skema.js       ← tabel D1, dibuat otomatis saat pertama dibuka
 wrangler.jsonc     ← pengaturan Worker (nama, database D1, keamanan password)
 package.json       ← alat wrangler untuk deploy
@@ -61,6 +62,22 @@ Buka alamat Worker-nya. Yang pertama muncul adalah layar **Buat Akun Admin**. Bu
 | `database_id` | ID database D1 | Dari langkah 1 |
 | `GOOGLE_CLIENT_ID` | Client ID Google | Untuk tombol Masuk dengan Google. Pasangannya, `GOOGLE_CLIENT_SECRET`, disimpan sebagai secret. |
 | `PBKDF2_ITERASI` | `10000` | Kekuatan hash password. 10.000 aman untuk paket **gratis** (batas CPU 10 ms). Di paket berbayar (Workers Paid) bisa dinaikkan sampai `100000`; password lama ikut diperkuat otomatis saat pemiliknya login. |
+
+## Fasilitas Acara (pinjam-pakai sarpras)
+
+Menu **🎪 Fasilitas Acara** dipakai untuk memesan tenda, sound system, karpet, kursi, dan barang lain untuk acara pesantren (pengajian akbar, imtihan, kunjungan wali santri, dan lainnya).
+
+1. **Pesan:** semua akun bisa memesan barang dari **semua bagian**. Isi nama, jenis, tanggal mulai–selesai, lokasi, dan penanggung jawab acara. Katalog menampilkan sisa stok **kondisi Baik untuk tanggal itu**.
+2. **Setujui:** setiap barang disetujui atau ditolak oleh **bagian pemilik barangnya** (atau Admin), misalnya tenda oleh Logistik dan karpet oleh Ta'mir. Angka kuning di menu menunjukkan barang yang menunggu persetujuan bagianmu.
+3. **Diambil → Kembali:** bagian pemilik menandai barang diambil, lalu mencatat pengembaliannya: berapa yang Baik, Rusak, dan Hilang. Yang rusak atau hilang **otomatis dipindah** dari Baik di inventaris, dan keterangan barang mencatat acara penyebabnya.
+4. **Status acara:** Diajukan → Disetujui → Diambil → Selesai (atau Ditolak / Dibatalkan), mengikuti status barang-barangnya.
+
+**Aturan stok:**
+- Barang yang sudah **disetujui** untuk suatu acara dicadangkan pada tanggal acara itu. Acara lain di tanggal yang bertabrakan tidak bisa memesan melebihi sisanya, sedangkan di tanggal lain stok tetap bebas.
+- Pinjaman biasa juga memperhitungkan pesanan acara. Pinjaman tanpa rencana kembali dianggap keluar sampai dikembalikan, jadi tidak boleh memakai stok yang sudah dipesan acara mendatang.
+- Barang yang sedang dipesan acara tidak bisa dihapus atau dipindah bagian.
+
+**Batal & ubah:** pemesan atau Admin bisa membatalkan acara selama belum ada barang yang diambil. Pesanan yang sudah diajukan tidak bisa diubah, jadi batalkan lalu ajukan ulang. Admin bisa menghapus acara selama tidak ada barang yang masih di luar.
 
 ## Login Google (opsional)
 

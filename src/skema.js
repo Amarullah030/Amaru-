@@ -247,6 +247,67 @@ export const MIGRASI = [
       `ALTER TABLE akun ADD COLUMN email TEXT`,
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_akun_email ON akun (email)`
     ]
+  },
+  {
+    versi: 3,
+    nama: "pinjam-pakai fasilitas acara",
+    sql: [
+      /* Acara (pengajian akbar, imtihan, kunjungan wali santri, ...) */
+      `CREATE TABLE IF NOT EXISTS acara (
+        id                INTEGER PRIMARY KEY,
+        kode              TEXT NOT NULL UNIQUE,            -- mis. ACR-001
+        nama              TEXT NOT NULL CHECK (length(trim(nama)) > 0),
+        jenis             TEXT NOT NULL,
+        tanggal_mulai     TEXT NOT NULL,                   -- "YYYY-MM-DD"
+        tanggal_selesai   TEXT NOT NULL,
+        lokasi            TEXT,
+        penanggung_jawab  TEXT NOT NULL,
+        bagian_id         INTEGER REFERENCES bagian (id),  -- bagian pemesan (kosong = Admin)
+        catatan           TEXT,
+        dibatalkan        INTEGER NOT NULL DEFAULT 0 CHECK (dibatalkan IN (0, 1)),
+        dibuat_oleh       INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        created_at        TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        updated_at        TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+
+        CHECK (tanggal_selesai >= tanggal_mulai)
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_acara_tanggal ON acara (tanggal_mulai, tanggal_selesai)`,
+
+      /* Barang yang dipesan untuk satu acara. Disetujui per barang
+         oleh bagian pemiliknya (atau Admin). */
+      `CREATE TABLE IF NOT EXISTS acara_barang (
+        id               INTEGER PRIMARY KEY,
+        acara_id         INTEGER NOT NULL REFERENCES acara (id) ON DELETE CASCADE,
+        barang_id        INTEGER REFERENCES barang (id) ON DELETE SET NULL,
+        kode_barang      TEXT,                              -- salinan saat dipesan
+        nama_barang      TEXT NOT NULL,
+        bagian_id        INTEGER NOT NULL REFERENCES bagian (id),  -- pemilik barang
+        jumlah           INTEGER NOT NULL CHECK (jumlah > 0),
+        status           TEXT NOT NULL DEFAULT 'Menunggu'
+                         CHECK (status IN ('Menunggu', 'Disetujui', 'Ditolak', 'Diambil', 'Kembali')),
+        alasan_tolak     TEXT,
+        diputus_oleh     INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        waktu_putus      TEXT,
+        waktu_ambil      TEXT,
+        waktu_kembali    TEXT,
+        kembali_baik     INTEGER,
+        kembali_rusak    INTEGER,
+        kembali_hilang   INTEGER,
+        catatan_kembali  TEXT,
+
+        -- Pengembalian wajib lengkap: Baik + Rusak + Hilang = jumlah
+        CHECK (
+          status <> 'Kembali' OR (
+            kembali_baik >= 0 AND kembali_rusak >= 0 AND kembali_hilang >= 0
+            AND kembali_baik + kembali_rusak + kembali_hilang = jumlah
+          )
+        )
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_acara_barang_acara ON acara_barang (acara_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_acara_barang_barang ON acara_barang (barang_id, status)`
+    ]
   }
 ];
 

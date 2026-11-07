@@ -1841,3 +1841,124 @@ td .btn + .btn {
 .google-link-btn:hover {
   background: rgba(255, 255, 255, 0.14);
 }
+
+
+/* =========================================================
+   FASILITAS ACARA
+   ========================================================= */
+
+.nav-badge {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--yellow);
+  color: var(--green-900);
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.ev-diajukan  { color: #946600; background: var(--warning-light); }
+.ev-disetujui { color: #1766ba; background: var(--blue-light); }
+.ev-diambil   { color: #6b3fa0; background: #f2ebfb; }
+.ev-selesai   { color: #08703f; background: var(--success-light); }
+.ev-ditolak   { color: #a92e2e; background: var(--danger-light); }
+.ev-batal     { color: #555; background: #eeeeee; }
+
+.event-card {
+  width: min(820px, 100%);
+}
+
+.event-catalog {
+  max-height: 320px;
+  margin-top: 10px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.catalog-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.catalog-table th,
+.catalog-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  font-size: 13px;
+}
+
+.catalog-table th {
+  position: sticky;
+  top: 0;
+  background: var(--green-50);
+  z-index: 1;
+}
+
+.catalog-table tr.picked td {
+  background: var(--yellow-light);
+}
+
+.qty-input {
+  width: 80px;
+}
+
+.event-info {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--green-50);
+}
+
+.event-info span {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.event-info .full {
+  grid-column: 1 / -1;
+}
+
+.return-form {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--yellow-light);
+}
+
+.return-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.return-grid label {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.return-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.danger-text {
+  color: var(--danger) !important;
+}
+
+@media (max-width: 600px) {
+  .event-info {
+    grid-template-columns: 1fr;
+  }
+}
