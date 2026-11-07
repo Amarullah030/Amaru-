@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HISADA Inventaris</title>
     <link rel="stylesheet" href="style.css">
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous"></script>
 
 </head>
 
@@ -264,6 +264,8 @@
                 <input
                     type="password"
                     id="signupPassword"
+                    minlength="8"
+                    placeholder="Minimal 8 karakter"
                     required
                 >
 
@@ -396,6 +398,16 @@
             <button
                 type="button"
                 class="nav-link"
+                data-target="history"
+            >
+                🕘
+                <span>Riwayat</span>
+            </button>
+
+
+            <button
+                type="button"
+                class="nav-link"
                 data-target="accounts"
                 data-admin-only
             >
@@ -425,6 +437,25 @@
             </div>
 
         </div>
+
+
+        <button
+            type="button"
+            id="exportButton"
+            class="google-link-btn"
+            title="Unduh data yang bisa kamu lihat sebagai file Excel"
+        >
+            ⬇️ Ekspor Excel
+        </button>
+
+
+        <button
+            type="button"
+            id="changePasswordButton"
+            class="google-link-btn"
+        >
+            🔑 Ganti Password
+        </button>
 
 
         <button
@@ -998,6 +1029,99 @@
 
 
         <!-- =================================================
+             RIWAYAT AKTIVITAS
+        ================================================== -->
+
+        <section
+            class="page content-page hidden"
+            data-section="history"
+        >
+
+            <div class="section-card">
+
+                <div class="section-header">
+
+                    <div>
+
+                        <h2>
+                            Riwayat Aktivitas
+                        </h2>
+
+                        <p>
+                            Siapa menambah, mengubah, menghapus, dan login — terbaru di atas
+                        </p>
+
+                    </div>
+
+
+                    <button
+                        type="button"
+                        id="historyRefreshButton"
+                        class="secondary-btn"
+                    >
+                        ↻ Muat Ulang
+                    </button>
+
+                </div>
+
+
+                <div class="filter-bar">
+
+                    <input
+                        type="search"
+                        id="historySearch"
+                        placeholder="🔍 Cari: nama, aksi, kode barang…"
+                        autocomplete="off"
+                    >
+
+                </div>
+
+
+                <div class="table-wrapper">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Waktu</th>
+                                <th>Oleh</th>
+                                <th>Aksi</th>
+                                <th>Kode</th>
+                                <th>Keterangan</th>
+                                <th>Bagian</th>
+                            </tr>
+
+                        </thead>
+
+
+                        <tbody id="historyTableBody">
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+
+                <div class="history-more">
+
+                    <button
+                        type="button"
+                        id="historyMoreButton"
+                        class="secondary-btn hidden"
+                    >
+                        Muat yang lebih lama
+                    </button>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- =================================================
              AKUN
         ================================================== -->
 
@@ -1241,22 +1365,23 @@
                 </div>
 
 
-                <!-- FOTO BUKTI (opsional) -->
+                <!-- LINK FOTO BUKTI (opsional) -->
                 <div class="form-group full proof-group">
 
-                    <label for="itemProofFile">
-                        📷 Foto Bukti <small>(opsional)</small>
+                    <label for="itemProofLink">
+                        🔗 Link Foto Bukti <small>(opsional)</small>
                     </label>
 
                     <input
-                        type="file"
-                        id="itemProofFile"
-                        accept="image/jpeg,image/png,image/webp"
+                        type="url"
+                        id="itemProofLink"
+                        maxlength="500"
+                        placeholder="https://drive.google.com/... atau https://photos.app.goo.gl/..."
                     >
 
                     <small class="proof-hint">
-                        JPG, PNG, atau WebP. Foto otomatis dikecilkan.
-                        Riwayat foto lain ada di tombol 📎 Bukti.
+                        Simpan foto/file di Google Drive atau Google Photos, lalu tempel
+                        link-nya. Atur akses: "Siapa saja yang memiliki link".
                     </small>
 
                 </div>
@@ -1462,43 +1587,12 @@
                 </div>
 
 
-                <!-- BUKTI PEMINJAMAN (opsional) -->
+                <!-- LINK BUKTI PEMINJAMAN (opsional) -->
                 <div class="form-group full proof-group">
 
-                    <label for="loanProofKind">
-                        📎 Bukti Peminjaman <small>(opsional)</small>
+                    <label for="loanProofLink">
+                        🔗 Link Bukti Peminjaman <small>(opsional)</small>
                     </label>
-
-                    <select id="loanProofKind">
-                        <option value="upload">Upload file (foto / PDF)</option>
-                        <option value="link">Tempel link (Google Drive, dll.)</option>
-                    </select>
-
-                </div>
-
-
-                <div
-                    class="form-group full"
-                    data-proof-kind="upload"
-                >
-
-                    <input
-                        type="file"
-                        id="loanProofFile"
-                        accept="image/jpeg,image/png,image/webp,application/pdf"
-                    >
-
-                    <small class="proof-hint">
-                        Foto (JPG, PNG, WebP) atau PDF, maksimal 1,5 MB.
-                    </small>
-
-                </div>
-
-
-                <div
-                    class="form-group full hidden"
-                    data-proof-kind="link"
-                >
 
                     <input
                         type="url"
@@ -1508,8 +1602,8 @@
                     >
 
                     <small class="proof-hint">
-                        Pastikan link bisa dibuka oleh Admin
-                        (atur akses "Siapa saja yang memiliki link").
+                        Simpan foto/file di Google Drive atau Google Photos, lalu tempel
+                        link-nya. Atur akses: "Siapa saja yang memiliki link".
                     </small>
 
                 </div>
@@ -1564,6 +1658,127 @@
                     class="primary-btn"
                 >
                     Simpan
+                </button>
+
+            </div>
+
+        </form>
+
+    </div>
+
+</div>
+
+
+<!-- =====================================================
+     MODAL GANTI PASSWORD
+====================================================== -->
+
+<div
+    id="passwordModal"
+    class="modal hidden"
+>
+
+    <div class="modal-card">
+
+        <div class="modal-header">
+
+            <div>
+
+                <h2>
+                    🔑 Ganti Password
+                </h2>
+
+                <p>
+                    Perangkat lain yang sedang login akan dikeluarkan
+                </p>
+
+            </div>
+
+
+            <button
+                type="button"
+                class="modal-close"
+                onclick="closePasswordModal()"
+            >
+                ×
+            </button>
+
+        </div>
+
+
+        <form id="passwordForm">
+
+            <div class="form-grid">
+
+                <div class="form-group full">
+
+                    <label for="oldPassword">
+                        Password Lama
+                    </label>
+
+                    <input
+                        type="password"
+                        id="oldPassword"
+                        autocomplete="current-password"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="newPassword">
+                        Password Baru
+                    </label>
+
+                    <input
+                        type="password"
+                        id="newPassword"
+                        minlength="8"
+                        autocomplete="new-password"
+                        placeholder="Minimal 8 karakter"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="newPasswordConfirm">
+                        Ulangi Password Baru
+                    </label>
+
+                    <input
+                        type="password"
+                        id="newPasswordConfirm"
+                        minlength="8"
+                        autocomplete="new-password"
+                        required
+                    >
+
+                </div>
+
+            </div>
+
+
+            <div class="modal-actions">
+
+                <button
+                    type="button"
+                    class="secondary-btn"
+                    onclick="closePasswordModal()"
+                >
+                    Batal
+                </button>
+
+
+                <button
+                    type="submit"
+                    class="primary-btn"
+                >
+                    Simpan Password
                 </button>
 
             </div>
@@ -1877,52 +2092,10 @@
 
             <div class="form-grid">
 
-                <div
-                    class="form-group full"
-                    id="docKindGroup"
-                >
-
-                    <label for="docKind">
-                        Jenis Bukti
-                    </label>
-
-                    <select id="docKind">
-                        <option value="upload">Upload file (foto / PDF)</option>
-                        <option value="link">Tempel link (Google Drive, dll.)</option>
-                    </select>
-
-                </div>
-
-
-                <div
-                    class="form-group full"
-                    data-doc-kind="upload"
-                >
-
-                    <label for="docFile">
-                        File
-                    </label>
-
-                    <input
-                        type="file"
-                        id="docFile"
-                    >
-
-                    <small
-                        id="docFileHint"
-                        class="proof-hint"
-                    ></small>
-
-                </div>
-
-
-                <div
-                    class="form-group full hidden"
-                    data-doc-kind="link"
-                >
+                <div class="form-group full">
 
                     <label for="docLink">
-                        Link
+                        🔗 Link Bukti
                     </label>
 
                     <input
@@ -1930,7 +2103,13 @@
                         id="docLink"
                         maxlength="500"
                         placeholder="https://drive.google.com/..."
+                        required
                     >
+
+                    <small class="proof-hint">
+                        Simpan foto/file di Google Drive atau Google Photos, lalu tempel
+                        link-nya. Atur akses: "Siapa saja yang memiliki link".
+                    </small>
 
                 </div>
 
@@ -1995,10 +2174,11 @@
 </div>
 
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.2/anime.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.2/anime.min.js" integrity="sha384-/Mc/2ffICYME94wcPOYwoL99IzpbvFsDTty0/5V5t22x2n26tp8JRSsxKjvgZuZs" crossorigin="anonymous"></script>
 <script src="animasi.js"></script>
 <script src="script.js"></script>
 <script src="acara.js"></script>
+<script src="fitur.js"></script>
 
 </body>
 </html>

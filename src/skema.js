@@ -308,8 +308,151 @@ export const MIGRASI = [
       `CREATE INDEX IF NOT EXISTS idx_acara_barang_acara ON acara_barang (acara_id)`,
       `CREATE INDEX IF NOT EXISTS idx_acara_barang_barang ON acara_barang (barang_id, status)`
     ]
+  },
+  {
+    versi: 4,
+    nama: "keamanan login, riwayat, penjaga stok acara",
+    sql: [
+      /* Percobaan login yang salah (untuk membatasi tebak password).
+         kunci = "u:<username>" atau "ip:<alamat IP>" */
+      `CREATE TABLE IF NOT EXISTS login_gagal (
+        id     INTEGER PRIMARY KEY,
+        kunci  TEXT NOT NULL,
+        waktu  TEXT NOT NULL
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_login_gagal ON login_gagal (kunci, waktu)`,
+
+      /* Riwayat aktivitas: siapa mengubah apa, kapan.
+         bagian_id = bagian pemilik data (untuk menyaring tampilan).
+         data = salinan data (JSON) saat dihapus. */
+      `CREATE TABLE IF NOT EXISTS log_aktivitas (
+        id          INTEGER PRIMARY KEY,
+        waktu       TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        akun_id     INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        nama_akun   TEXT,
+        bagian_id   INTEGER REFERENCES bagian (id),
+        aksi        TEXT NOT NULL,
+        objek       TEXT,
+        keterangan  TEXT,
+        data        TEXT
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_log_bagian ON log_aktivitas (bagian_id, id)`,
+
+      /* ---------- Penjaga stok: barang acara yang Diambil ikut dihitung ----------
+         "Keluar" = pinjaman biasa Dipinjam + barang acara Diambil */
+      `DROP TRIGGER IF EXISTS trg_peminjaman_cek_stok_tambah`,
+      `DROP TRIGGER IF EXISTS trg_peminjaman_cek_stok_ubah`,
+      `DROP TRIGGER IF EXISTS trg_barang_pindah_saat_dipinjam`,
+      `DROP TRIGGER IF EXISTS trg_barang_baik_kurang_dari_dipinjam`,
+      `DROP TRIGGER IF EXISTS trg_barang_hapus_saat_dipinjam`,
+
+      `CREATE TRIGGER trg_peminjaman_cek_stok_tambah
+       BEFORE INSERT ON peminjaman
+       FOR EACH ROW
+       WHEN NEW.barang_id IS NOT NULL AND NEW.status = 'Dipinjam'
+         AND NEW.jumlah > (
+           SELECT jumlah_baik FROM barang WHERE id = NEW.barang_id
+         ) - ${keluar("NEW.barang_id")}
+       BEGIN
+         SELECT RAISE(ABORT, 'Stok tidak cukup untuk dipinjam.');
+       END`,
+
+      `CREATE TRIGGER trg_peminjaman_cek_stok_ubah
+       BEFORE UPDATE OF barang_id, jumlah, status ON peminjaman
+       FOR EACH ROW
+       WHEN NEW.barang_id IS NOT NULL AND NEW.status = 'Dipinjam'
+         AND NEW.jumlah > (
+           SELECT jumlah_baik FROM barang WHERE id = NEW.barang_id
+         ) - ${keluar("NEW.barang_id", "OLD.id")}
+       BEGIN
+         SELECT RAISE(ABORT, 'Stok tidak cukup untuk dipinjam.');
+       END`,
+
+      `CREATE TRIGGER trg_barang_pindah_saat_dipinjam
+       BEFORE UPDATE OF bagian_id ON barang
+       FOR EACH ROW
+       WHEN NEW.bagian_id <> OLD.bagian_id AND ${keluar("OLD.id")} > 0
+       BEGIN
+         SELECT RAISE(ABORT, 'Barang masih dipinjam, kembalikan dulu sebelum pindah bagian.');
+       END`,
+
+      `CREATE TRIGGER trg_barang_baik_kurang_dari_dipinjam
+       BEFORE UPDATE OF jumlah_baik ON barang
+       FOR EACH ROW
+       WHEN NEW.jumlah_baik < ${keluar("OLD.id")}
+       BEGIN
+         SELECT RAISE(ABORT, 'Jumlah Baik tidak boleh kurang dari jumlah yang dipinjam.');
+       END`,
+
+      `CREATE TRIGGER trg_barang_hapus_saat_dipinjam
+       BEFORE DELETE ON barang
+       FOR EACH ROW
+       WHEN ${keluar("OLD.id")} > 0
+       BEGIN
+         SELECT RAISE(ABORT, 'Barang masih dipinjam, kembalikan dulu sebelum dihapus.');
+       END`,
+
+      /* Barang acara hanya boleh berpindah status sesuai alur:
+         Menunggu → Disetujui/Ditolak, Disetujui → Diambil/Ditolak,
+         Diambil → Kembali. Mencegah dua klik bersamaan saling menimpa. */
+      `CREATE TRIGGER IF NOT EXISTS trg_acara_barang_alur
+       BEFORE UPDATE OF status ON acara_barang
+       FOR EACH ROW
+       WHEN NEW.status <> OLD.status AND NOT (
+         (OLD.status = 'Menunggu'  AND NEW.status IN ('Disetujui', 'Ditolak')) OR
+         (OLD.status = 'Disetujui' AND NEW.status IN ('Diambil', 'Ditolak')) OR
+         (OLD.status = 'Diambil'   AND NEW.status = 'Kembali')
+       )
+       BEGIN
+         SELECT RAISE(ABORT, 'Status barang acara sudah berubah. Muat ulang halaman.');
+       END`,
+
+      /* Barang acara hanya bisa diambil kalau memang ada di gudang */
+      `CREATE TRIGGER IF NOT EXISTS trg_acara_barang_ambil
+       BEFORE UPDATE OF status ON acara_barang
+       FOR EACH ROW
+       WHEN NEW.status = 'Diambil' AND OLD.status <> 'Diambil'
+         AND NEW.barang_id IS NOT NULL
+         AND NEW.jumlah > (
+           SELECT jumlah_baik FROM barang WHERE id = NEW.barang_id
+         ) - ${keluar("NEW.barang_id")}
+       BEGIN
+         SELECT RAISE(ABORT, 'Barang di gudang tidak cukup untuk diambil.');
+       END`,
+
+      `DROP VIEW IF EXISTS v_stok_barang`,
+
+      `CREATE VIEW v_stok_barang AS
+       SELECT
+         b.id, b.kode, b.nama, bg.nama AS nama_bagian,
+         b.jumlah_baik, b.jumlah_kurang_baik,
+         b.jumlah_rusak_berat, b.jumlah_hilang,
+         b.jumlah_baik + b.jumlah_kurang_baik
+           + b.jumlah_rusak_berat + b.jumlah_hilang AS total,
+         ${keluar("b.id")} AS keluar,
+         MAX(b.jumlah_baik - ${keluar("b.id")}, 0) AS di_gudang
+       FROM barang b
+       JOIN bagian bg ON bg.id = b.bagian_id`
+    ]
   }
 ];
+
+/* SQL jumlah barang yang sedang keluar (pinjaman biasa + barang acara
+   yang Diambil). abaikanPinjam = id peminjaman yang tidak dihitung. */
+function keluar(barang, abaikanPinjam = null) {
+  return `(
+    (SELECT COALESCE(SUM(p.jumlah), 0) FROM peminjaman p
+      WHERE p.barang_id = ${barang} AND p.status = 'Dipinjam'
+        ${abaikanPinjam ? `AND p.id <> ${abaikanPinjam}` : ""})
+    +
+    (SELECT COALESCE(SUM(ab.jumlah), 0) FROM acara_barang ab
+       JOIN acara a ON a.id = ab.acara_id
+      WHERE ab.barang_id = ${barang} AND ab.status = 'Diambil'
+        AND a.dibatalkan = 0)
+  )`;
+}
 
 /* Jalankan migrasi yang belum pernah dijalankan */
 export async function siapkanSkema(db) {

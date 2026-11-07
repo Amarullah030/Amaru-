@@ -1,13 +1,14 @@
 # Cara Pasang — HISADA Inventaris (Cloudflare Workers + D1)
 
-Aplikasi ini berjalan di **Cloudflare Workers**: tampilan (folder `public/`) dan API (`src/worker.js`) ada di satu Worker, dan semua data, termasuk foto/PDF bukti, disimpan di database **D1**. Tidak perlu hosting PHP atau MySQL.
+Aplikasi ini berjalan di **Cloudflare Workers**: tampilan (folder `public/`) dan API (`src/worker.js`) ada di satu Worker, dan semua data disimpan di database **D1**. Foto/dokumen bukti **tidak** disimpan di D1; yang disimpan hanya link-nya (misalnya Google Drive). Tidak perlu hosting PHP atau MySQL.
 
-Paket **gratis** Cloudflare sudah cukup: 100.000 permintaan/hari dan D1 5 GB.
+Paket **gratis** Cloudflare sudah cukup: 100.000 permintaan/hari, dan D1 sampai 500 MB per database.
 
 ## Isi repo
 
 ```
-public/            ← tampilan: index.html, style.css, script.js, acara.js, animasi.js, image1.png
+public/            ← tampilan: index.html, style.css, script.js, acara.js, fitur.js, animasi.js, image1.png
+public/_headers    ← header keamanan halaman (anti-iframe, CSP)
 src/worker.js      ← API (login, barang, peminjaman, akun, bukti)
 src/acara.js       ← fitur pinjam-pakai fasilitas acara
 src/skema.js       ← tabel D1, dibuat otomatis saat pertama dibuka
@@ -74,8 +75,11 @@ Menu **🎪 Fasilitas Acara** dipakai untuk memesan tenda, sound system, karpet,
 
 **Aturan stok:**
 - Barang yang sudah **disetujui** untuk suatu acara dicadangkan pada tanggal acara itu. Acara lain di tanggal yang bertabrakan tidak bisa memesan melebihi sisanya, sedangkan di tanggal lain stok tetap bebas.
+- Barang yang sudah **diambil**, walaupun lebih awal dari tanggal acara, dihitung keluar sampai tanggal selesai acara. Kalau terlambat dikembalikan, tetap dihitung keluar sampai benar-benar kembali.
 - Pinjaman biasa juga memperhitungkan pesanan acara. Pinjaman tanpa rencana kembali dianggap keluar sampai dikembalikan, jadi tidak boleh memakai stok yang sudah dipesan acara mendatang.
+- Jumlah Baik sebuah barang tidak bisa diturunkan di bawah jumlah yang sudah dipinjam atau dipesan acara yang disetujui. Kalau pengembalian acara membuat stok kurang dari pesanan acara lain, muncul **peringatan**, dan bagian pemilik perlu menolak sebagian pesanan atau menambah stok.
 - Barang yang sedang dipesan acara tidak bisa dihapus atau dipindah bagian.
+- Klik ganda atau dua orang menekan tombol bersamaan tidak bisa membuat stok ganda: persetujuan, pengambilan, dan pengembalian dicek ulang di database.
 
 **Batal & ubah:** pemesan atau Admin bisa membatalkan acara selama belum ada barang yang diambil. Pesanan yang sudah diajukan tidak bisa diubah, jadi batalkan lalu ajukan ulang. Admin bisa menghapus acara selama tidak ada barang yang masih di luar.
 
@@ -105,18 +109,59 @@ Tombol **Masuk dengan Google** hanya muncul kalau dua hal ini sudah diatur. Logi
 
 Supaya bisa dibuka lewat `amar.web-id.id`: domainnya harus dikelola DNS Cloudflare dulu. Setelah itu, buka Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain**.
 
-## Bukti (foto / PDF / link)
+## Bukti (link)
 
-- **Barang:** foto (JPG/PNG/WebP). **Peminjaman:** foto, PDF, atau link.
-- Maksimal **1,5 MB per file** (batas baris D1 2 MB). Foto otomatis dikecilkan di browser, jadi biasanya jauh di bawah itu.
-- File disimpan di D1 dan hanya bisa dibuka setelah login, oleh bagian pemiliknya atau Admin.
+- Bukti barang dan peminjaman berupa **link**: simpan foto/dokumen di Google Drive atau Google Photos, lalu tempel link-nya. Setiap link diberi tanggal dokumentasi dan keterangan.
+- Atur akses file di Drive menjadi **"Siapa saja yang memiliki link"** supaya Admin dan bagian bisa membukanya.
+- Hanya link `http://` atau `https://` yang diterima, maksimal 500 karakter.
+- File yang dulu sempat terunggah ke D1 (sebelum diganti link) tetap bisa dibuka dan dihapus.
+
+## Riwayat aktivitas
+
+Menu **🕘 Riwayat** mencatat siapa menambah, mengubah, menghapus, dan login, beserta waktunya.
+- Admin melihat semua bagian. Akun bagian hanya melihat riwayat bagiannya sendiri.
+- Saat barang, peminjaman, bukti, atau acara dihapus, **salinan datanya** ikut disimpan di riwayat (kolom `data`, format JSON). Kalau ada yang terhapus tidak sengaja, datanya bisa dilihat di Console D1:
+
+  ```sql
+  SELECT waktu, nama_akun, aksi, objek, data FROM log_aktivitas
+   WHERE data IS NOT NULL ORDER BY id DESC LIMIT 20;
+  ```
+- Akun bagian tidak bisa menghapus pinjaman yang masih berjalan. Tandai **Dikembalikan** dulu, atau minta Admin menghapusnya.
+
+## Ekspor Excel
+
+Tombol **⬇️ Ekspor Excel** di sidebar mengunduh file `.xlsx` berisi sheet Barang, Peminjaman, Fasilitas Acara, dan Bukti (Admin mendapat sheet Akun juga). Isinya hanya data yang boleh dilihat akun tersebut.
+
+## Cadangan (backup)
+
+D1 menyimpan riwayat perubahan otomatis (**Time Travel**): di paket gratis 7 hari ke belakang, di paket berbayar 30 hari. Untuk cadangan jangka panjang, buat salinan rutin, misalnya **setiap Jumat**, dari laptop yang sudah `wrangler login`:
+
+```bash
+npx wrangler d1 export db_amaru --remote --output cadangan-2026-11-07.sql
+```
+
+Simpan file `.sql` itu di tempat aman, misalnya Google Drive milik pesantren. File ini berisi hash password, jadi **jangan dibagikan**.
+
+**Mengembalikan data:**
+- **Kurang dari 7 hari yang lalu** (Time Travel):
+
+  ```bash
+  npx wrangler d1 time-travel restore db_amaru --timestamp=2026-11-07T08:00:00+07:00
+  ```
+- **Dari file cadangan:** buat database D1 baru, jalankan `npx wrangler d1 execute <nama-db-baru> --remote --file cadangan-....sql`, lalu ganti `database_id` di `wrangler.jsonc`.
+
+Ekspor Excel juga bisa menjadi arsip yang mudah dibaca, tapi tidak bisa dipakai untuk mengembalikan database.
 
 ## Keamanan
 
-- Password disimpan dengan PBKDF2-SHA256 + salt acak, tidak bisa dibaca siapa pun termasuk Admin.
+- Password disimpan dengan PBKDF2-SHA256 + salt acak, tidak bisa dibaca siapa pun termasuk Admin. Password minimal **8 karakter**.
+- **Batas percobaan login:** setelah 5 kali salah untuk satu username (atau 20 kali dari satu alamat IP) dalam 15 menit, login ditolak sementara, walaupun password berikutnya benar. Pesan salahnya selalu "Username atau password salah", sehingga orang luar tidak bisa menebak username mana yang ada.
+- **Ganti password:** tombol **🔑 Ganti Password** di sidebar. Setelah diganti, perangkat lain yang sedang login otomatis dikeluarkan.
+- **Lupa password akun bagian:** Admin menekan **🔑 Reset** di *Manajemen Akun*, lalu mengisi password baru. Semua sesi akun itu berakhir dan blokir login-nya dibuka. Sampaikan password baru ke pemiliknya, lalu minta ia menggantinya sendiri.
 - Login memakai cookie `HttpOnly` + `Secure` (tidak bisa dicuri lewat JavaScript), dan sesi berlaku 30 hari.
 - Setiap aksi dicek di server: akun bagian hanya bisa melihat dan mengubah data bagiannya sendiri.
-- Aturan stok dijaga dua kali, di `worker.js` dan oleh trigger D1: yang bisa dipinjam hanya kondisi **Baik**.
+- Aturan stok dijaga dua kali, di `worker.js` dan oleh trigger D1. Yang bisa dipinjam hanya kondisi **Baik**, dan barang acara yang sedang diambil ikut dihitung.
+- **Header keamanan** (`public/_headers`): halaman tidak bisa dibungkus iframe situs lain, dan script hanya boleh dari website sendiri, cdn.jsdelivr.net, dan cdnjs.cloudflare.com. Script dari CDN dicek keasliannya dengan `integrity` (SRI).
 - Kode server (`src/`, `wrangler.jsonc`) tidak bisa diunduh dari website. Hanya isi `public/` yang tampil.
 
 ## Lupa password Admin
@@ -127,14 +172,14 @@ Dashboard Cloudflare → D1 → `db_amaru` → **Console**, lalu jalankan:
 DELETE FROM akun WHERE role = 'admin';
 ```
 
-Buka website lagi, maka layar **Buat Akun Admin** muncul kembali. Data barang dan peminjaman tidak ikut terhapus.
+**Segera** buka website lagi dan buat akun Admin baru di layar **Buat Akun Admin**. Selama Admin belum dibuat, siapa pun yang membuka website lebih dulu bisa menjadi Admin. Data barang, peminjaman, acara, dan riwayat tidak ikut terhapus.
 
 ## Cek data langsung
 
 Di **Console** D1 bisa dijalankan, misalnya:
 
 ```sql
-SELECT * FROM v_stok_barang;          -- stok, dipinjam, tersedia per barang
+SELECT * FROM v_stok_barang;          -- stok, keluar (pinjam + acara), sisa di gudang
 SELECT kode, peminjam, status FROM peminjaman;
 ```
 

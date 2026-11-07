@@ -4,12 +4,14 @@
    /api/?aksi=...  → API (data di D1)
    selain itu      → file tampilan di folder public/
 
-   GET  : status, data, file
+   GET  : status, data, file, riwayat, katalog_acara
    POST : setup_admin, login, logout, daftar,
+          ganti_password, akun_reset_password,
           barang_simpan, barang_hapus,
           pinjam_simpan, pinjam_kembali, pinjam_hapus,
           akun_status, akun_email, google_lepas,
-          dok_tambah, dok_hapus
+          dok_tambah, dok_hapus,
+          acara_simpan, acara_item, acara_kembali, acara_batal, acara_hapus
 
    Login Google (lihat bagian LOGIN GOOGLE di bawah):
    /api/google/mulai?mode=login|hubungkan → ke halaman Google
@@ -21,7 +23,12 @@ import { buatAksiAcara } from "./acara.js";
 
 const NAMA_COOKIE = "hisada_sesi";
 const UMUR_SESI_HARI = 30;
-const MAKS_UKURAN_BUKTI = 1.5 * 1024 * 1024;   // 1,5 MB (batas baris D1 2 MB)
+const PASSWORD_MIN = 8;
+
+/* Batas login salah dalam JENDELA_MENIT: per username & per alamat IP */
+const BATAS_GAGAL_USER = 5;
+const BATAS_GAGAL_IP = 20;
+const JENDELA_MENIT = 15;
 /* Kekuatan hash password, diatur lewat PBKDF2_ITERASI di wrangler.jsonc.
    10.000 ≈ 5 ms CPU (aman untuk batas 10 ms Workers gratis);
    paket berbayar boleh sampai 100.000 (maksimum Workers). */
@@ -73,12 +80,15 @@ const PESAN_TRIGGER = [
   "Stok tidak cukup untuk dipinjam.",
   "Barang masih dipinjam, kembalikan dulu sebelum pindah bagian.",
   "Jumlah Baik tidak boleh kurang dari jumlah yang dipinjam.",
-  "Barang masih dipinjam, kembalikan dulu sebelum dihapus."
+  "Barang masih dipinjam, kembalikan dulu sebelum dihapus.",
+  "Status barang acara sudah berubah. Muat ulang halaman.",
+  "Barang di gudang tidak cukup untuk diambil."
 ];
 
-const AKSI_GET = ["status", "data", "file", "katalog_acara"];
+const AKSI_GET = ["status", "data", "file", "riwayat", "katalog_acara"];
 const AKSI_POST = [
   "setup_admin", "login", "logout", "daftar",
+  "ganti_password", "akun_reset_password",
   "barang_simpan", "barang_hapus",
   "pinjam_simpan", "pinjam_kembali", "pinjam_hapus",
   "akun_status", "akun_email", "google_lepas",
@@ -108,6 +118,7 @@ function buatKonteks(request, env, url) {
     akun: undefined,
     input: {},
     form: null,
+    catatan: [],
     iterasi: Math.min(
       ITERASI_MAKS,
       Math.max(ITERASI_MIN, Math.floor(Number(env.PBKDF2_ITERASI)) || ITERASI_BAWAAN)
@@ -161,6 +172,8 @@ async function tanganiApi(request, env, url) {
       return hasil;
     }
 
+    await simpanCatatan(ctx);
+
     return jawab(ctx, { ok: true, ...(hasil || {}) });
   } catch (error) {
     if (error instanceof Gagal) {
@@ -187,7 +200,9 @@ function jawab(ctx, data, status = 200) {
   const headers = new Headers({
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff"
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin"
   });
 
   if (ctx.cookieKeluar) {
@@ -253,12 +268,6 @@ function angka(ctx, kunci) {
   const nilai = Number(ctx.input[kunci] ?? 0);
 
   return Number.isFinite(nilai) ? Math.max(0, Math.floor(nilai)) : 0;
-}
-
-function formTeks(ctx, kunci, maks = 255) {
-  const nilai = ctx.form?.get(kunci);
-
-  return typeof nilai === "string" ? nilai.trim().slice(0, maks) : "";
 }
 
 async function satu(ctx, sql, ...param) {
@@ -466,6 +475,130 @@ const bolehAkses = (akun, bagianId) =>
 
 
 /* =========================================================
+   BATAS PERCOBAAN LOGIN
+   ========================================================= */
+
+function alamatIp(ctx) {
+  return ctx.request.headers.get("CF-Connecting-IP") || "lokal";
+}
+
+function kunciUser(username) {
+  return "u:" + String(username).toLowerCase();
+}
+
+/* Tolak kalau sudah terlalu sering salah dalam 15 menit terakhir */
+async function cekBatasLogin(ctx, username) {
+  const baris = await satu(
+    ctx,
+    `SELECT COALESCE(SUM(kunci = ?1), 0) AS user,
+            COALESCE(SUM(kunci = ?2), 0) AS ip
+       FROM login_gagal
+      WHERE kunci IN (?1, ?2) AND waktu > ?3`,
+    kunciUser(username),
+    "ip:" + alamatIp(ctx),
+    sekarangWib(-JENDELA_MENIT * 60)
+  );
+
+  if (Number(baris.user) >= BATAS_GAGAL_USER || Number(baris.ip) >= BATAS_GAGAL_IP) {
+    gagal(`Terlalu banyak percobaan yang salah. Coba lagi ${JENDELA_MENIT} menit lagi.`, 429);
+  }
+}
+
+/* Catat satu percobaan salah (+ bersihkan catatan lama) */
+async function catatGagalLogin(ctx, username) {
+  const waktu = sekarangWib();
+
+  await ctx.db.batch([
+    ctx.db
+      .prepare("DELETE FROM login_gagal WHERE waktu < ?")
+      .bind(sekarangWib(-24 * 3600)),
+    ctx.db
+      .prepare("INSERT INTO login_gagal (kunci, waktu) VALUES (?, ?), (?, ?)")
+      .bind(kunciUser(username), waktu, "ip:" + alamatIp(ctx), waktu)
+  ]);
+}
+
+async function hapusGagalLogin(ctx, username) {
+  await jalankan(ctx, "DELETE FROM login_gagal WHERE kunci = ?", kunciUser(username));
+}
+
+function cekPasswordBaru(password, ulangi) {
+  if (password.length < PASSWORD_MIN) {
+    gagal(`Password minimal ${PASSWORD_MIN} karakter.`);
+  }
+
+  if (password.length > 200) {
+    gagal("Password terlalu panjang.");
+  }
+
+  if (ulangi !== undefined && password !== ulangi) {
+    gagal("Ulangi password tidak sama.");
+  }
+}
+
+
+/* =========================================================
+   RIWAYAT AKTIVITAS
+   ---------------------------------------------------------
+   Aksi memanggil catat(...) ; catatan disimpan setelah aksi
+   berhasil (aksi yang gagal tidak tercatat).
+   ========================================================= */
+
+function catat(ctx, aksi, objek = "", keterangan = "", bagianId = null, data = null, pelaku = null) {
+  ctx.catatan.push({ aksi, objek, keterangan, bagianId, data, pelaku });
+}
+
+async function simpanCatatan(ctx) {
+  if (!ctx.catatan.length) {
+    return;
+  }
+
+  try {
+    const akun = ctx.akun || null;
+    const waktu = sekarangWib();
+
+    await ctx.db.batch(
+      ctx.catatan.map(c =>
+        ctx.db
+          .prepare(
+            `INSERT INTO log_aktivitas
+               (waktu, akun_id, nama_akun, bagian_id, aksi, objek, keterangan, data)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            waktu,
+            akun ? akun.id : null,
+            c.pelaku || (akun ? `${akun.nama} (${akun.username})` : "-"),
+            c.bagianId ?? null,
+            c.aksi,
+            String(c.objek || "").slice(0, 100),
+            String(c.keterangan || "").slice(0, 1000),
+            c.data ? JSON.stringify(c.data) : null
+          )
+      )
+    );
+  } catch (error) {
+    /* Riwayat gagal disimpan tidak boleh menggagalkan aksinya */
+    console.error("[HISADA] gagal menyimpan riwayat", error);
+  }
+}
+
+/* Ringkasan perubahan angka, mis. "Baik 3→5, Hilang 0→1" */
+function bedaBarang(lama, baru) {
+  const kolom = [
+    ["nama", "Nama"], ["bagian", "Bagian"],
+    ["jumlah_baik", "Baik"], ["jumlah_kurang_baik", "Kurang Baik"],
+    ["jumlah_rusak_berat", "Rusak Berat"], ["jumlah_hilang", "Hilang"]
+  ];
+
+  return kolom
+    .filter(([k]) => String(lama[k] ?? "") !== String(baru[k] ?? ""))
+    .map(([k, label]) => `${label} ${lama[k]}→${baru[k]}`)
+    .join(", ") || "tanpa perubahan jumlah";
+}
+
+
+/* =========================================================
    BENTUK DATA (sama dengan nama field di script.js)
    ========================================================= */
 
@@ -598,17 +731,28 @@ const AKSI = {
 
   async login(ctx) {
     const username = teks(ctx, "username", 50);
-    const password = String(ctx.input.password ?? "");
+    const password = String(ctx.input.password ?? "").slice(0, 200);
+
+    if (!username || !password) {
+      gagal("Isi username dan password.");
+    }
+
+    await cekBatasLogin(ctx, username);
 
     const akun = await satu(ctx, "SELECT * FROM akun WHERE username = ?", username);
 
-    if (!akun) {
-      gagal("Username tidak ditemukan.");
+    /* Username tidak ada pun tetap dihitung hash-nya (waktu jawab sama),
+       dan pesannya sama: orang luar tidak bisa menebak username */
+    const cocok = akun
+      ? await cocokPassword(password, akun.password_hash)
+      : (await turunkanKunci(password, new Uint8Array(16), ctx.iterasi), false);
+
+    if (!cocok) {
+      await catatGagalLogin(ctx, username);
+      gagal("Username atau password salah.");
     }
 
-    if (!(await cocokPassword(password, akun.password_hash))) {
-      gagal("Password salah.");
-    }
+    await hapusGagalLogin(ctx, username);
 
     if (akun.status !== "approved") {
       gagal(
@@ -630,7 +774,77 @@ const AKSI = {
 
     await mulaiSesi(ctx, akun.id);
 
-    return { akun: akunPublik(await akunLogin(ctx)) };
+    const masuk = await akunLogin(ctx);
+    catat(ctx, "Login", "", "dengan password", masuk.bagian_id);
+
+    return { akun: akunPublik(masuk) };
+  },
+
+  /* Ganti password sendiri (perangkat lain otomatis keluar) */
+  async ganti_password(ctx) {
+    const akun = await wajibLogin(ctx);
+    const lama = String(ctx.input.oldPassword ?? "").slice(0, 200);
+    const baru = String(ctx.input.newPassword ?? "");
+
+    await cekBatasLogin(ctx, akun.username);
+
+    const tersimpan = await satu(ctx, "SELECT password_hash FROM akun WHERE id = ?", akun.id);
+
+    if (!(await cocokPassword(lama, tersimpan.password_hash))) {
+      await catatGagalLogin(ctx, akun.username);
+      gagal("Password lama salah.");
+    }
+
+    cekPasswordBaru(baru, String(ctx.input.confirm ?? ""));
+
+    if (baru === lama) {
+      gagal("Password baru harus berbeda dari password lama.");
+    }
+
+    const tokenIni = await sha256(bacaCookie(ctx, NAMA_COOKIE));
+
+    await ctx.db.batch([
+      ctx.db
+        .prepare("UPDATE akun SET password_hash = ?, updated_at = ? WHERE id = ?")
+        .bind(await hashPassword(baru, ctx.iterasi), sekarangWib(), akun.id),
+      /* Semua sesi lain berakhir; sesi ini tetap */
+      ctx.db
+        .prepare("DELETE FROM sesi WHERE akun_id = ? AND token_hash <> ?")
+        .bind(akun.id, tokenIni)
+    ]);
+
+    await hapusGagalLogin(ctx, akun.username);
+    catat(ctx, "Ganti password", akun.username, "perangkat lain dikeluarkan", akun.bagian_id);
+
+    return { pesan: "Password berhasil diganti. Perangkat lain sudah dikeluarkan." };
+  },
+
+  /* Admin mengatur password baru untuk akun bagian yang lupa */
+  async akun_reset_password(ctx) {
+    await wajibAdmin(ctx);
+
+    const id = angka(ctx, "id");
+    const baru = String(ctx.input.password ?? "");
+
+    cekPasswordBaru(baru);
+
+    const target = await satu(ctx, "SELECT id, username, bagian_id FROM akun WHERE id = ? AND role = 'bagian'", id);
+
+    if (!target) {
+      gagal("Akun tidak ditemukan.");
+    }
+
+    await ctx.db.batch([
+      ctx.db
+        .prepare("UPDATE akun SET password_hash = ?, updated_at = ? WHERE id = ?")
+        .bind(await hashPassword(baru, ctx.iterasi), sekarangWib(), id),
+      ctx.db.prepare("DELETE FROM sesi WHERE akun_id = ?").bind(id),
+      ctx.db.prepare("DELETE FROM login_gagal WHERE kunci = ?").bind(kunciUser(target.username))
+    ]);
+
+    catat(ctx, "Reset password akun", target.username, "oleh Admin; semua sesinya dikeluarkan", target.bagian_id);
+
+    return { pesan: `Password ${target.username} sudah diganti. Beritahu pemilik akun dan minta ia menggantinya lagi.` };
   },
 
   async logout(ctx) {
@@ -652,6 +866,8 @@ const AKSI = {
     if (!nama || !username || !password || !bagian) {
       gagal("Semua data harus diisi.");
     }
+
+    cekPasswordBaru(password);
 
     const baris = await satu(ctx, "SELECT id FROM bagian WHERE nama = ?", bagian);
 
@@ -678,6 +894,8 @@ const AKSI = {
       nama,
       baris.id
     );
+
+    catat(ctx, "Pendaftaran akun", username, `${nama}, bagian ${bagian}`, baris.id, null, `${nama} (${username})`);
 
     return { pesan: "Pendaftaran berhasil. Tunggu persetujuan Admin." };
   },
@@ -709,6 +927,9 @@ const AKSI = {
     if (status === "rejected") {
       await jalankan(ctx, "DELETE FROM sesi WHERE akun_id = ?", id);
     }
+
+    const target = await satu(ctx, "SELECT username, bagian_id FROM akun WHERE id = ?", id);
+    catat(ctx, status === "approved" ? "Setujui/aktifkan akun" : "Tolak/nonaktifkan akun", target.username, "", target.bagian_id);
   },
 
   /* Admin mengisi / menghapus email Google akun bagian */
@@ -722,11 +943,13 @@ const AKSI = {
       gagal("Format email tidak valid.");
     }
 
-    const akun = await satu(ctx, "SELECT id FROM akun WHERE id = ? AND role = 'bagian'", id);
+    const akun = await satu(ctx, "SELECT id, username, bagian_id FROM akun WHERE id = ? AND role = 'bagian'", id);
 
     if (!akun) {
       gagal("Akun tidak ditemukan.");
     }
+
+    catat(ctx, "Atur email Google akun", akun.username, email || "dilepas", akun.bagian_id);
 
     if (email && await satu(ctx, "SELECT 1 AS ada FROM akun WHERE email = ? AND id <> ?", email, id)) {
       gagal("Email ini sudah terhubung ke akun lain.");
@@ -890,6 +1113,9 @@ const AKSI = {
         akun.id, akun.id, waktu, waktu
       );
 
+      const baru = await satu(ctx, "SELECT kode FROM barang WHERE id = ?", hasil.meta.last_row_id);
+      catat(ctx, "Tambah barang", baru?.kode, `${nama}: Baik ${baik}, Kurang Baik ${kurang}, Rusak Berat ${rusak}, Hilang ${hilang}`, bagianId);
+
       return { id: String(hasil.meta.last_row_id) };
     }
 
@@ -920,6 +1146,19 @@ const AKSI = {
       gagal(`Masih ada ${dipinjam} unit yang dipinjam. Jumlah Baik tidak boleh kurang dari itu.`);
     }
 
+    /* Stok Baik juga tidak boleh kurang dari pesanan acara yang
+       sudah disetujui (ditambah pinjaman) di tanggal mana pun ke depan */
+    if (baik < Number(lama.jumlah_baik)) {
+      const puncak = await ACARA.pemakaianPuncak(ctx, id);
+
+      if (baik < puncak.jumlah) {
+        gagal(
+          `Jumlah Baik minimal ${puncak.jumlah}: sudah dipinjam/dipesan untuk acara ` +
+          `pada ${ACARA.tanggalIndo(puncak.tanggal)}. Tolak dulu pesanan acaranya kalau barang memang berkurang.`
+        );
+      }
+    }
+
     await jalankan(
       ctx,
       `UPDATE barang
@@ -934,6 +1173,20 @@ const AKSI = {
       akun.id, waktu, id
     );
 
+    const sesudah = await satu(
+      ctx,
+      "SELECT x.*, bg.nama AS bagian FROM barang x JOIN bagian bg ON bg.id = x.bagian_id WHERE x.id = ?",
+      id
+    );
+    const sebelum = {
+      ...lama,
+      bagian: (await satu(ctx, "SELECT nama FROM bagian WHERE id = ?", lama.bagian_id))?.nama
+    };
+
+    catat(ctx, "Ubah barang", sesudah.kode,
+      `${sesudah.nama}: ${bedaBarang(sebelum, sesudah)}${pindah ? ` (kode lama ${lama.kode})` : ""}`,
+      bagianId);
+
     return { id: String(id) };
   },
 
@@ -941,7 +1194,7 @@ const AKSI = {
     const akun = await wajibLogin(ctx);
     const id = angka(ctx, "id");
 
-    const barang = await satu(ctx, "SELECT bagian_id FROM barang WHERE id = ?", id);
+    const barang = await satu(ctx, "SELECT * FROM barang WHERE id = ?", id);
 
     if (!barang) {
       gagal("Data tidak ditemukan.");
@@ -961,8 +1214,19 @@ const AKSI = {
       gagal("Barang ini sedang dipesan untuk acara. Selesaikan atau tolak pesanannya dulu sebelum dihapus.");
     }
 
-    /* Bukti + isi file ikut terhapus (ON DELETE CASCADE) */
+    /* Bukti ikut terhapus (ON DELETE CASCADE); salinannya ada di riwayat */
+    const bukti = await semua(
+      ctx,
+      "SELECT tipe, url, nama_asli, tanggal, keterangan FROM dokumentasi WHERE barang_id = ?",
+      id
+    );
+
     await jalankan(ctx, "DELETE FROM barang WHERE id = ?", id);
+
+    catat(ctx, "Hapus barang", barang.kode,
+      `${barang.nama}: Baik ${barang.jumlah_baik}, Kurang Baik ${barang.jumlah_kurang_baik}, ` +
+        `Rusak Berat ${barang.jumlah_rusak_berat}, Hilang ${barang.jumlah_hilang}`,
+      barang.bagian_id, { barang, bukti });
   },
 
   /* ---------- Peminjaman ---------- */
@@ -1030,6 +1294,11 @@ const AKSI = {
         jumlah, peminjam, waktu, rencana, ket, sekarang, id
       );
 
+      catat(ctx, "Ubah peminjaman", lama.kode,
+        `${jumlah} ${barang.nama} oleh ${peminjam}` +
+          (Number(lama.jumlah) !== jumlah ? ` (jumlah ${lama.jumlah}→${jumlah})` : ""),
+        barang.bagian_id);
+
       return { id: String(id) };
     }
 
@@ -1048,6 +1317,11 @@ const AKSI = {
       peminjam, waktu, rencana, ket, akun.id, sekarang, sekarang
     );
 
+    const kodePinjam = (await satu(ctx, "SELECT kode FROM peminjaman WHERE id = ?", hasil.meta.last_row_id))?.kode;
+    catat(ctx, "Catat peminjaman", kodePinjam,
+      `${jumlah} ${barang.nama} (${barang.kode}) oleh ${peminjam}${rencana ? `, rencana kembali ${rencana}` : ""}`,
+      barang.bagian_id);
+
     return { id: String(hasil.meta.last_row_id) };
   },
 
@@ -1055,7 +1329,11 @@ const AKSI = {
     const akun = await wajibLogin(ctx);
     const id = angka(ctx, "id");
 
-    await ambilPinjaman(ctx, akun, id);
+    const pinjam = await ambilPinjaman(ctx, akun, id);
+
+    if (pinjam.status === "Dipinjam") {
+      catat(ctx, "Pengembalian", pinjam.kode, `${pinjam.jumlah} ${pinjam.nama_barang} oleh ${pinjam.peminjam}`, pinjam.bagian_id);
+    }
 
     /* Waktu kembali tidak boleh sebelum waktu pinjam */
     await jalankan(
@@ -1075,27 +1353,45 @@ const AKSI = {
     const akun = await wajibLogin(ctx);
     const id = angka(ctx, "id");
 
-    await ambilPinjaman(ctx, akun, id);
+    const pinjam = await ambilPinjaman(ctx, akun, id);
+
+    /* Menghapus pinjaman yang masih keluar = barang "kembali" tanpa
+       jejak. Akun bagian harus menandai Dikembalikan dulu. */
+    if (pinjam.status === "Dipinjam" && !isAdmin(akun)) {
+      gagal("Pinjaman ini masih berjalan. Tandai Dikembalikan dulu, atau minta Admin menghapusnya.");
+    }
+
+    const bukti = await semua(
+      ctx,
+      "SELECT tipe, url, nama_asli, tanggal, keterangan FROM dokumentasi WHERE peminjaman_id = ?",
+      id
+    );
 
     await jalankan(ctx, "DELETE FROM peminjaman WHERE id = ?", id);
+
+    catat(ctx, "Hapus peminjaman", pinjam.kode,
+      `${pinjam.jumlah} ${pinjam.nama_barang} oleh ${pinjam.peminjam} (${pinjam.status})`,
+      pinjam.bagian_id, { peminjaman: pinjam, bukti });
   },
 
   /* ---------- Dokumentasi / bukti ---------- */
 
+  /* Bukti berupa LINK (Google Drive, Google Photos, dll.).
+     File tidak lagi disimpan di D1 supaya database tidak cepat penuh. */
   async dok_tambah(ctx) {
     const akun = await wajibLogin(ctx);
 
-    if (!ctx.form) {
-      gagal("Format kiriman tidak valid.");
+    if (ctx.form) {
+      gagal("Upload file tidak lagi didukung. Simpan foto/file di Google Drive, lalu tempel link-nya.");
     }
 
-    const jenis = formTeks(ctx, "parentType", 20);
-    const id = Number(formTeks(ctx, "parentId", 20)) || 0;
-    const cara = formTeks(ctx, "kind", 10) || "upload";
-    const ket = formTeks(ctx, "note", 255);
-    const tgl = tanggalDb(formTeks(ctx, "date", 10));
+    const jenis = teks(ctx, "parentType", 20);
+    const id = angka(ctx, "parentId");
+    const ket = teks(ctx, "note", 255);
+    const tgl = tanggalDb(teks(ctx, "date", 10));
+    const url = String(ctx.input.url ?? "").trim();
 
-    await indukBukti(ctx, akun, jenis, id);
+    const induk = await indukBukti(ctx, akun, jenis, id);
 
     if (!tgl) {
       gagal("Tanggal dokumentasi wajib diisi.");
@@ -1105,89 +1401,82 @@ const AKSI = {
       gagal("Tanggal dokumentasi tidak boleh setelah hari ini.");
     }
 
+    let valid = false;
+
+    try {
+      const u = new URL(url);
+      valid = ["http:", "https:"].includes(u.protocol) && !!u.hostname && url.length <= 500;
+    } catch (error) {
+      valid = false;
+    }
+
+    if (!valid) {
+      gagal("Link tidak valid. Harus diawali http:// atau https:// (maks. 500 karakter).");
+    }
+
     const kolom = jenis === "barang" ? "barang_id" : "peminjaman_id";
 
-    /* ---------- Link (hanya untuk peminjaman) ---------- */
-    if (cara === "link") {
-      if (jenis !== "peminjaman") {
-        gagal("Bukti barang harus berupa foto.");
-      }
+    await jalankan(
+      ctx,
+      `INSERT INTO dokumentasi
+         (${kolom}, tipe, url, tanggal, keterangan, diunggah_oleh, created_at)
+       VALUES (?, 'link', ?, ?, ?, ?, ?)`,
+      id, url, tgl, ket, akun.id, sekarangWib()
+    );
 
-      const url = formTeks(ctx, "url", 600);
-      let valid = false;
-
-      try {
-        const u = new URL(url);
-        valid = ["http:", "https:"].includes(u.protocol) && url.length <= 500;
-      } catch (error) {
-        valid = false;
-      }
-
-      if (!valid) {
-        gagal("Link tidak valid. Harus diawali http:// atau https://");
-      }
-
-      await jalankan(
-        ctx,
-        `INSERT INTO dokumentasi
-           (${kolom}, tipe, url, tanggal, keterangan, diunggah_oleh, created_at)
-         VALUES (?, 'link', ?, ?, ?, ?, ?)`,
-        id, url, tgl, ket, akun.id, sekarangWib()
-      );
-
-      return;
-    }
-
-    /* ---------- Upload file ---------- */
-    const file = ctx.form.get("file");
-
-    if (!file || typeof file === "string" || file.size === 0) {
-      gagal("Pilih file bukti dulu.");
-    }
-
-    if (file.size > MAKS_UKURAN_BUKTI) {
-      gagal("File terlalu besar. Maksimal 1,5 MB.");
-    }
-
-    const isi = new Uint8Array(await file.arrayBuffer());
-    const info = jenisFile(isi);
-
-    if (!info) {
-      gagal("Jenis file tidak didukung. Gunakan JPG, PNG, WebP, atau PDF.");
-    }
-
-    if (jenis === "barang" && info.tipe !== "gambar") {
-      gagal("Bukti barang harus berupa foto (JPG, PNG, atau WebP).");
-    }
-
-    /* Bukti + isi file disimpan bersamaan (satu transaksi) */
-    await ctx.db.batch([
-      ctx.db
-        .prepare(
-          `INSERT INTO dokumentasi
-             (${kolom}, tipe, nama_asli, mime, ukuran,
-              tanggal, keterangan, diunggah_oleh, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(
-          id, info.tipe, String(file.name || "bukti").slice(0, 255),
-          info.mime, isi.byteLength, tgl, ket, akun.id, sekarangWib()
-        ),
-      ctx.db
-        .prepare("INSERT INTO dokumentasi_file (dokumentasi_id, isi) VALUES (last_insert_rowid(), ?)")
-        .bind(isi)
-    ]);
+    catat(ctx, "Tambah bukti", induk.kode, `${url}${ket ? ` — ${ket}` : ""}`, induk.bagian_id);
   },
 
   async dok_hapus(ctx) {
     const akun = await wajibLogin(ctx);
     const dok = await ambilBukti(ctx, akun, angka(ctx, "id"));
 
-    /* Isi file ikut terhapus (ON DELETE CASCADE) */
+    /* Isi file lama (kalau ada) ikut terhapus (ON DELETE CASCADE) */
     await jalankan(ctx, "DELETE FROM dokumentasi WHERE id = ?", dok.id);
+
+    catat(ctx, "Hapus bukti", dok.kode_induk,
+      dok.tipe === "link" ? dok.url : `file ${dok.nama_asli || ""}`, dok.bagian_id,
+      { bukti: dok });
   },
 
-  /* Tampilkan file bukti (gambar / PDF) */
+  /* Riwayat aktivitas: Admin melihat semua, akun bagian hanya bagiannya.
+     ?sebelum=<id> untuk memuat yang lebih lama (100 per halaman). */
+  async riwayat(ctx) {
+    const akun = await wajibLogin(ctx);
+    const sebelum = Number(ctx.url.searchParams.get("sebelum")) || 0;
+    const admin = isAdmin(akun);
+
+    const baris = await semua(
+      ctx,
+      `SELECT l.id, l.waktu, l.nama_akun, l.aksi, l.objek, l.keterangan,
+              l.data IS NOT NULL AS ada_salinan, bg.nama AS bagian
+         FROM log_aktivitas l
+    LEFT JOIN bagian bg ON bg.id = l.bagian_id
+        WHERE (?1 = 0 OR l.id < ?1)
+          ${admin ? "" : "AND l.bagian_id = ?2"}
+     ORDER BY l.id DESC
+        LIMIT 101`,
+      sebelum,
+      ...(admin ? [] : [akun.bagian_id])
+    );
+
+    return {
+      riwayat: baris.slice(0, 100).map(r => ({
+        id: String(r.id),
+        time: waktuJs(r.waktu),
+        by: r.nama_akun || "-",
+        action: r.aksi,
+        object: r.objek || "",
+        detail: r.keterangan || "",
+        department: r.bagian || "",
+        hasCopy: !!r.ada_salinan
+      })),
+      lagi: baris.length > 100
+    };
+  },
+
+  /* Tampilkan file bukti lama (gambar / PDF yang terunggah sebelum
+     bukti diganti menjadi link) */
   async file(ctx) {
     const akun = await wajibLogin(ctx);
     const dok = await ambilBukti(ctx, akun, Number(ctx.url.searchParams.get("id")) || 0);
@@ -1214,6 +1503,8 @@ const AKSI = {
         "Content-Length": String(isi.byteLength),
         "Content-Disposition": `inline; filename*=UTF-8''${nama}`,
         "X-Content-Type-Options": "nosniff",
+        /* PDF tidak boleh menjalankan script di domain ini */
+        "Content-Security-Policy": "sandbox",
         "Cache-Control": "private, max-age=86400"
       }
     });
@@ -1225,7 +1516,7 @@ const AKSI = {
 const ACARA = buatAksiAcara({
   gagal, satu, semua, jalankan, teks, angka, tanggalDb,
   sekarangWib, hariIniWib, wajibLogin, wajibAdmin, isAdmin,
-  bolehAkses, waktuJs
+  bolehAkses, waktuJs, catat
 });
 
 Object.assign(AKSI, ACARA.aksi);
@@ -1255,9 +1546,9 @@ async function indukBukti(ctx, akun, jenis, id) {
   let induk = null;
 
   if (jenis === "barang") {
-    induk = await satu(ctx, "SELECT id, bagian_id FROM barang WHERE id = ?", id);
+    induk = await satu(ctx, "SELECT id, kode, bagian_id FROM barang WHERE id = ?", id);
   } else if (jenis === "peminjaman") {
-    induk = await satu(ctx, "SELECT id, bagian_id FROM peminjaman WHERE id = ?", id);
+    induk = await satu(ctx, "SELECT id, kode, bagian_id FROM peminjaman WHERE id = ?", id);
   } else {
     gagal("Jenis bukti tidak valid.");
   }
@@ -1277,7 +1568,8 @@ async function indukBukti(ctx, akun, jenis, id) {
 async function ambilBukti(ctx, akun, id) {
   const dok = await satu(
     ctx,
-    `SELECT d.id, d.tipe, d.nama_asli, d.mime,
+    `SELECT d.id, d.tipe, d.nama_asli, d.mime, d.url, d.tanggal, d.keterangan,
+            COALESCE(b.kode, p.kode) AS kode_induk,
             COALESCE(b.bagian_id, p.bagian_id) AS bagian_id
        FROM dokumentasi d
   LEFT JOIN barang b     ON b.id = d.barang_id
@@ -1470,6 +1762,9 @@ async function tanganiGoogle(request, env, url) {
         akun.id
       );
 
+      catat(ctx, "Hubungkan Google", akun.username, email, akun.bagian_id);
+      await simpanCatatan(ctx);
+
       return keBeranda(ctx, "terhubung");
     }
 
@@ -1486,34 +1781,13 @@ async function tanganiGoogle(request, env, url) {
 
     await mulaiSesi(ctx, akun.id);
 
+    const masuk = await akunLogin(ctx);
+    catat(ctx, "Login", "", "dengan Google", masuk?.bagian_id ?? null);
+    await simpanCatatan(ctx);
+
     return keBeranda(ctx, "masuk");
   } catch (error) {
     console.error("[HISADA] login Google", error);
     return keBeranda(ctx, "gagal");
   }
-}
-
-/* Jenis file dibaca dari isi file, bukan dari nama file */
-function jenisFile(b) {
-  const awal = (...angka) => angka.every((n, i) => b[i] === n);
-  const teksDi = (posisi, kata) =>
-    [...kata].every((c, i) => b[posisi + i] === c.charCodeAt(0));
-
-  if (b.length > 3 && awal(0xff, 0xd8, 0xff)) {
-    return { mime: "image/jpeg", tipe: "gambar" };
-  }
-
-  if (b.length > 24 && awal(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) && teksDi(12, "IHDR")) {
-    return { mime: "image/png", tipe: "gambar" };
-  }
-
-  if (b.length > 12 && teksDi(0, "RIFF") && teksDi(8, "WEBP")) {
-    return { mime: "image/webp", tipe: "gambar" };
-  }
-
-  if (b.length > 5 && teksDi(0, "%PDF-")) {
-    return { mime: "application/pdf", tipe: "file" };
-  }
-
-  return null;
 }

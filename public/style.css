@@ -1962,3 +1962,22 @@ td .btn + .btn {
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================
+   RIWAYAT AKTIVITAS
+   ========================================================= */
+
+.history-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.history-copy {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#historySearch {
+  width: 100%;
+}

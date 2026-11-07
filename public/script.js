@@ -40,9 +40,6 @@ let serverData = {
 /* Modal dokumentasi yang sedang dibuka */
 let docTarget = null;
 
-/* Batas ukuran file bukti (sama dengan server) */
-const MAX_PROOF_SIZE = 1.5 * 1024 * 1024;
-
 /* Sudah ada akun Admin di database? */
 let adminExists = true;
 
@@ -532,6 +529,10 @@ function showSection(section) {
 
   if (section === "events") {
     renderEvents();
+  }
+
+  if (section === "history") {
+    loadHistory();
   }
 
   if (section === "accounts") {
@@ -1129,8 +1130,8 @@ async function saveItemFromForm() {
     return;
   }
 
-  const proofFile =
-    $("itemProofFile")?.files?.[0] || null;
+  const proofLink =
+    String(getValue("itemProofLink")).trim();
 
   /* Bagian untuk akun bagian ditentukan server */
   const saved =
@@ -1147,9 +1148,8 @@ async function saveItemFromForm() {
         description: getValue("itemDescription")
       },
       "barang",
-      proofFile && {
-        kind: "upload",
-        file: proofFile,
+      proofLink && {
+        url: proofLink,
         date: getValue("itemProofDate"),
         note: getValue("itemProofNote")
       }
@@ -1400,7 +1400,6 @@ function openLoanModal(id = null) {
   );
 
   resetProofDate("loanProofDate");
-  toggleProofKind("data-proof-kind", "upload");
 
   if (loan) {
     setValue(
@@ -1501,19 +1500,11 @@ async function saveLoanFromForm() {
     return;
   }
 
-  const proofKind =
-    getValue("loanProofKind") || "upload";
-
-  const proofFile =
-    $("loanProofFile")?.files?.[0] || null;
-
   const proofLink =
     String(getValue("loanProofLink")).trim();
 
   const proof =
-    proofKind === "link"
-      ? proofLink && { kind: "link", url: proofLink }
-      : proofFile && { kind: "upload", file: proofFile };
+    proofLink && { url: proofLink };
 
   /* Stok & bagian dicek ulang oleh server */
   const saved =
@@ -1566,18 +1557,6 @@ function resetProofDate(id) {
     todayLocal();
 }
 
-/* Tampilkan isian sesuai jenis bukti (upload / link) */
-function toggleProofKind(attribute, kind) {
-  document
-    .querySelectorAll(`[${attribute}]`)
-    .forEach(element => {
-      element.classList.toggle(
-        "hidden",
-        element.getAttribute(attribute) !== kind
-      );
-    });
-}
-
 function docsFor(parentType, parentId) {
   return serverData.dokumentasi.filter(
     doc =>
@@ -1601,87 +1580,15 @@ function proofButton(parentType, parentId) {
   `;
 }
 
-/* Kecilkan foto di browser sebelum upload (maks. 1600 px, JPEG).
-   Kalau gagal / tidak didukung, file asli yang dipakai. */
-async function compressImage(file) {
-  if (
-    !file ||
-    !/^image\/(jpeg|png|webp)$/.test(file.type) ||
-    typeof createImageBitmap !== "function"
-  ) {
-    return file;
-  }
-
-  try {
-    const bitmap =
-      await createImageBitmap(file);
-
-    const scale =
-      Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-
-    const canvas =
-      document.createElement("canvas");
-
-    canvas.width =
-      Math.round(bitmap.width * scale);
-
-    canvas.height =
-      Math.round(bitmap.height * scale);
-
-    const context =
-      canvas.getContext("2d");
-
-    /* Latar putih untuk PNG transparan */
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-
-    const blob =
-      await new Promise(resolve =>
-        canvas.toBlob(resolve, "image/jpeg", 0.82)
-      );
-
-    if (!blob || blob.size >= file.size) {
-      return file;
-    }
-
-    return new File(
-      [blob],
-      file.name.replace(/\.\w+$/, "") + ".jpg",
-      { type: "image/jpeg" }
-    );
-  } catch (error) {
-    return file;
-  }
-}
-
-/* Kirim satu bukti ke server */
+/* Kirim satu bukti (link) ke server */
 async function uploadProof(parentType, parentId, proof) {
-  const form =
-    new FormData();
-
-  form.append("parentType", parentType);
-  form.append("parentId", parentId);
-  form.append("kind", proof.kind);
-  form.append("date", proof.date || todayLocal());
-  form.append("note", proof.note || "");
-
-  if (proof.kind === "link") {
-    form.append("url", proof.url);
-  } else {
-    const file =
-      await compressImage(proof.file);
-
-    if (file.size > MAX_PROOF_SIZE) {
-      throw new Error(
-        "File terlalu besar. Maksimal 1,5 MB."
-      );
-    }
-
-    form.append("file", file, file.name);
-  }
-
-  await api("dok_tambah", form);
+  await api("dok_tambah", {
+    parentType,
+    parentId,
+    url: proof.url,
+    date: proof.date || todayLocal(),
+    note: proof.note || ""
+  });
 }
 
 /* Simpan data (barang / peminjaman), lalu bukti kalau ada */
@@ -1838,7 +1745,7 @@ function openDocModal(parentType, parentId) {
   setText(
     "docSubtitle",
     parentType === "barang"
-      ? "Foto bukti barang, urut dari tanggal terbaru"
+      ? "Link foto/dokumen bukti barang, urut dari tanggal terbaru"
       : `Peminjam: ${parent.borrower} · ${formatDateTime(parent.borrowDate)}`
   );
 
@@ -1849,30 +1756,6 @@ function openDocModal(parentType, parentId) {
     form.reset();
   }
 
-  /* Bukti barang hanya foto; peminjaman boleh foto/PDF/link */
-  const isItem =
-    parentType === "barang";
-
-  $("docKindGroup")?.classList.toggle("hidden", isItem);
-
-  const fileInput =
-    $("docFile");
-
-  if (fileInput) {
-    fileInput.accept =
-      isItem
-        ? "image/jpeg,image/png,image/webp"
-        : "image/jpeg,image/png,image/webp,application/pdf";
-  }
-
-  setText(
-    "docFileHint",
-    isItem
-      ? "JPG, PNG, atau WebP. Foto otomatis dikecilkan."
-      : "Foto (JPG, PNG, WebP) atau PDF, maksimal 1,5 MB."
-  );
-
-  toggleProofKind("data-doc-kind", "upload");
   resetProofDate("docDate");
   renderDocList();
 
@@ -1896,31 +1779,16 @@ async function saveDocFromForm() {
     return;
   }
 
-  const kind =
-    docTarget.type === "barang"
-      ? "upload"
-      : getValue("docKind");
-
-  const file =
-    $("docFile")?.files?.[0] || null;
-
   const url =
     String(getValue("docLink")).trim();
 
-  if (kind === "upload" && !file) {
-    alert("Pilih file bukti dulu.");
-    return;
-  }
-
-  if (kind === "link" && !url) {
+  if (!url) {
     alert("Tempel link bukti dulu.");
     return;
   }
 
   try {
     await uploadProof(docTarget.type, docTarget.id, {
-      kind,
-      file,
       url,
       date: getValue("docDate"),
       note: getValue("docNote")
@@ -1934,7 +1802,6 @@ async function saveDocFromForm() {
 
   $("docForm")?.reset();
   resetProofDate("docDate");
-  toggleProofKind("data-doc-kind", "upload");
 
   renderAll();
   renderDocList();
@@ -1964,18 +1831,6 @@ function setupDocForms() {
       event.preventDefault();
       saveDocFromForm();
     }
-  );
-
-  $("docKind")?.addEventListener(
-    "change",
-    event =>
-      toggleProofKind("data-doc-kind", event.target.value)
-  );
-
-  $("loanProofKind")?.addEventListener(
-    "change",
-    event =>
-      toggleProofKind("data-proof-kind", event.target.value)
   );
 }
 
@@ -2135,6 +1990,14 @@ function renderAccounts() {
               title="Atur email Google akun ini"
             >
               ✉ Email
+            </button>
+
+            <button
+              class="btn btn-small"
+              onclick="resetUserPassword('${user.id}')"
+              title="Atur password baru untuk akun yang lupa password"
+            >
+              🔑 Reset
             </button>
           </td>
         </tr>
@@ -2875,6 +2738,7 @@ async function init() {
   setupModalOutsideClick();
   setupDocForms();
   setupEvents();
+  setupFeatures();
 
   startClock();
 

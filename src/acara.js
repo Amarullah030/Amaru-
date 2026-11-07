@@ -76,9 +76,11 @@ export const SQL_TERPAKAI = `(
          (ab.status = 'Disetujui'
            AND a.tanggal_mulai <= ?3 AND a.tanggal_selesai >= ?2)
          OR
+         -- Sudah di luar gudang (walau diambil sebelum tanggal acara):
+         -- dihitung terus, kecuali dijadwalkan kembali sebelum rentang
+         -- dimulai dan belum terlambat (sama seperti pinjaman biasa)
          (ab.status = 'Diambil'
-           AND (a.tanggal_selesai < ?1
-                OR (a.tanggal_mulai <= ?3 AND a.tanggal_selesai >= ?2)))
+           AND NOT (a.tanggal_selesai >= ?1 AND a.tanggal_selesai < ?2))
        )
   ), 0)
 )`;
@@ -88,8 +90,44 @@ export function buatAksiAcara(alat) {
   const {
     gagal, satu, semua, jalankan, teks, angka, tanggalDb,
     sekarangWib, hariIniWib, wajibLogin, wajibAdmin, isAdmin,
-    bolehAkses, waktuJs
+    bolehAkses, waktuJs, catat
   } = alat;
+
+  /* Pemakaian tertinggi satu barang dari hari ini ke depan
+     (pinjaman + barang acara Disetujui/Diambil), beserta tanggalnya.
+     Dicek pada hari ini dan pada setiap tanggal mulai acara. */
+  async function pemakaianPuncak(ctx, barangId) {
+    const hariIni = hariIniWib();
+
+    const tanggal = await semua(
+      ctx,
+      `SELECT DISTINCT MAX(a.tanggal_mulai, ?2) AS tgl
+         FROM acara_barang ab
+         JOIN acara a ON a.id = ab.acara_id
+        WHERE ab.barang_id = ?1 AND a.dibatalkan = 0
+          AND ab.status IN ('Disetujui', 'Diambil')
+          AND a.tanggal_selesai >= ?2`,
+      barangId,
+      hariIni
+    );
+
+    let puncak = { jumlah: 0, tanggal: hariIni };
+
+    for (const tgl of [hariIni, ...tanggal.map(baris => baris.tgl)]) {
+      const jumlah = await stokTerpakai(ctx, barangId, tgl, tgl);
+
+      if (jumlah > puncak.jumlah) {
+        puncak = { jumlah, tanggal: tgl };
+      }
+    }
+
+    return puncak;
+  }
+
+  function tanggalIndo(tgl) {
+    const [y, m, d] = String(tgl).split("-");
+    return `${d}/${m}/${y}`;
+  }
 
   /* Jumlah terpakai satu barang pada rentang tanggal */
   async function stokTerpakai(ctx, barangId, dari, sampai, abaikan = {}) {
@@ -371,6 +409,13 @@ export function buatAksiAcara(alat) {
         throw error;
       }
 
+      const kode = (await satu(ctx, "SELECT kode FROM acara WHERE id = ?", acaraId))?.kode;
+
+      catat(ctx, "Pesan fasilitas acara", kode,
+        `${nama} (${mulai}${selesai !== mulai ? ` s.d. ${selesai}` : ""}): ` +
+          baris.map(({ barang, jumlah }) => `${jumlah} ${barang.nama}`).join(", "),
+        isAdmin(akun) ? null : akun.bagian_id);
+
       return { id: String(acaraId) };
     },
 
@@ -420,23 +465,43 @@ export function buatAksiAcara(alat) {
           gagal(`Stok tidak cukup untuk tanggal acara. Tersedia: ${tersedia} unit.`);
         }
 
-        await jalankan(
+        /* Cek stok & simpan dalam SATU perintah: dua persetujuan
+           bersamaan tidak bisa melebihi stok */
+        const hasil = await jalankan(
           ctx,
           `UPDATE acara_barang SET status = 'Disetujui', alasan_tolak = NULL,
-                  diputus_oleh = ?, waktu_putus = ? WHERE id = ? AND status = 'Menunggu'`,
-          akun.id, waktu, id
+                  diputus_oleh = ?7, waktu_putus = ?8
+            WHERE id = ?5 AND status = 'Menunggu'
+              AND jumlah <= (SELECT b.jumlah_baik - ${SQL_TERPAKAI}
+                               FROM barang b WHERE b.id = ?6)`,
+          hariIniWib(), acara.tanggal_mulai, acara.tanggal_selesai, 0, id,
+          item.barang_id, akun.id, waktu
         );
+
+        if (!hasil.meta.changes) {
+          gagal("Stok sudah terpakai pesanan lain atau barang ini sudah diproses. Muat ulang halaman.");
+        }
+
+        catat(ctx, "Setujui barang acara", acara.kode, `${item.jumlah} ${item.nama_barang}`, item.bagian_id);
       } else if (tindakan === "tolak") {
         if (!["Menunggu", "Disetujui"].includes(item.status)) {
           gagal("Barang yang sudah diambil tidak bisa ditolak.");
         }
 
-        await jalankan(
+        const hasil = await jalankan(
           ctx,
           `UPDATE acara_barang SET status = 'Ditolak', alasan_tolak = ?,
-                  diputus_oleh = ?, waktu_putus = ? WHERE id = ?`,
+                  diputus_oleh = ?, waktu_putus = ?
+            WHERE id = ? AND status IN ('Menunggu', 'Disetujui')`,
           alasan || null, akun.id, waktu, id
         );
+
+        if (!hasil.meta.changes) {
+          gagal("Barang ini sudah diproses. Muat ulang halaman.");
+        }
+
+        catat(ctx, "Tolak barang acara", acara.kode,
+          `${item.jumlah} ${item.nama_barang}${alasan ? ` — ${alasan}` : ""}`, item.bagian_id);
       } else if (tindakan === "ambil") {
         if (item.status !== "Disetujui") {
           gagal("Hanya barang yang sudah disetujui yang bisa diambil.");
@@ -450,11 +515,18 @@ export function buatAksiAcara(alat) {
           gagal(`Barang di gudang belum cukup (ada ${Math.max(0, sisa)} unit). Tunggu pinjaman lain kembali.`);
         }
 
-        await jalankan(
+        /* Trigger trg_acara_barang_ambil menjaga lagi kalau bersamaan */
+        const hasil = await jalankan(
           ctx,
           "UPDATE acara_barang SET status = 'Diambil', waktu_ambil = ? WHERE id = ? AND status = 'Disetujui'",
           waktu, id
         );
+
+        if (!hasil.meta.changes) {
+          gagal("Barang ini sudah diproses. Muat ulang halaman.");
+        }
+
+        catat(ctx, "Barang acara diambil", acara.kode, `${item.jumlah} ${item.nama_barang}`, item.bagian_id);
       } else {
         gagal("Tindakan tidak dikenal.");
       }
@@ -503,7 +575,10 @@ export function buatAksiAcara(alat) {
           .bind(waktu, baik, rusak, hilang, catatan || null, id)
       ];
 
-      /* Yang rusak / hilang pindah dari Baik di inventaris */
+      /* Yang rusak / hilang pindah dari Baik di inventaris.
+         changes() = 1 hanya kalau perintah sebelumnya benar-benar
+         mengubah status (mencegah inventaris berkurang dua kali
+         kalau "Simpan" ditekan dua kali bersamaan). */
       if ((rusak > 0 || hilang > 0) && item.barang_id) {
         const tambahan = `Acara ${acara.kode} (${acara.nama}): ${rusak} rusak, ${hilang} hilang saat kembali ${waktu.slice(0, 10)}.`;
 
@@ -516,14 +591,37 @@ export function buatAksiAcara(alat) {
                       jumlah_hilang = jumlah_hilang + ?,
                       keterangan = TRIM(COALESCE(keterangan, '') || char(10) || ?),
                       diubah_oleh = ?, updated_at = ?
-                WHERE id = ?`
+                WHERE id = ? AND changes() = 1`
             )
             .bind(rusak + hilang, rusak, hilang, tambahan, akun.id, waktu, item.barang_id)
         );
       }
 
       /* Satu transaksi: status kembali & inventaris berubah bersamaan */
-      await ctx.db.batch(perintah);
+      const hasil = await ctx.db.batch(perintah);
+
+      if (!hasil[0].meta.changes) {
+        gagal("Pengembalian barang ini sudah dicatat. Muat ulang halaman.");
+      }
+
+      catat(ctx, "Barang acara kembali", acara.kode,
+        `${item.nama_barang}: ${baik} baik, ${rusak} rusak, ${hilang} hilang`, item.bagian_id);
+
+      /* Stok Baik berkurang → pesanan acara lain yang sudah disetujui
+         mungkin tidak lagi tercukupi. Beri tahu pengguna. */
+      if ((rusak > 0 || hilang > 0) && item.barang_id) {
+        const barang = await satu(ctx, "SELECT nama, jumlah_baik FROM barang WHERE id = ?", item.barang_id);
+        const puncak = await pemakaianPuncak(ctx, item.barang_id);
+
+        if (barang && puncak.jumlah > barang.jumlah_baik) {
+          return {
+            peringatan:
+              `Perhatian: stok Baik ${barang.nama} sekarang ${barang.jumlah_baik} unit, ` +
+              `padahal sudah dipakai/dipesan ${puncak.jumlah} unit pada ${tanggalIndo(puncak.tanggal)}. ` +
+              "Tolak sebagian pesanan acara yang bertabrakan atau tambah stok."
+          };
+        }
+      }
     },
 
     /* Batalkan acara (pemesan / Admin), selama belum ada yang diambil */
@@ -551,6 +649,8 @@ export function buatAksiAcara(alat) {
         sekarangWib(),
         acara.id
       );
+
+      catat(ctx, "Batalkan acara", acara.kode, acara.nama, acara.bagian_id);
     },
 
     /* Hapus acara (Admin), selama tidak ada barang yang masih di luar */
@@ -564,8 +664,10 @@ export function buatAksiAcara(alat) {
       }
 
       await jalankan(ctx, "DELETE FROM acara WHERE id = ?", acara.id);
+
+      catat(ctx, "Hapus acara", acara.kode, acara.nama, acara.bagian_id, { acara, barang: items });
     }
   };
 
-  return { aksi, daftarAcara, stokTerpakai, barangKeluar, adaPesananAcara };
+  return { aksi, daftarAcara, stokTerpakai, barangKeluar, adaPesananAcara, pemakaianPuncak, tanggalIndo };
 }

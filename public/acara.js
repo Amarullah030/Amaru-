@@ -617,8 +617,10 @@ function showReturnForm(itemId) {
 }
 
 async function saveEventReturn(itemId) {
+  let result;
+
   try {
-    await api("acara_kembali", {
+    result = await api("acara_kembali", {
       id: itemId,
       good: getValue("returnGood"),
       damaged: getValue("returnDamaged"),
@@ -632,6 +634,11 @@ async function saveEventReturn(itemId) {
 
   eventReturnOpen = null;
   await refreshEvents();
+
+  /* Stok berkurang sampai pesanan acara lain tidak tercukupi */
+  if (result?.peringatan) {
+    alert(result.peringatan);
+  }
 }
 
 async function cancelEvent(id) {
