@@ -227,6 +227,23 @@
 
             <div class="form-group">
 
+                <label for="signupRole">
+                    Daftar sebagai
+                </label>
+
+                <select
+                    id="signupRole"
+                    required
+                >
+                    <option value="bagian">Bagian (pengelola barang)</option>
+                    <option value="pelapor">Pelapor (santri / pengasuh)</option>
+                </select>
+
+            </div>
+
+
+            <div class="form-group">
+
                 <label for="signupName">
                     Nama Lengkap
                 </label>
@@ -249,6 +266,9 @@
                 <input
                     type="text"
                     id="signupUsername"
+                    pattern="[A-Za-z0-9._\-]{3,50}"
+                    title="3–50 karakter: huruf, angka, titik, garis bawah, atau strip"
+                    autocomplete="username"
                     required
                 >
 
@@ -272,7 +292,7 @@
             </div>
 
 
-            <div class="form-group">
+            <div class="form-group" id="signupDepartmentGroup">
 
                 <label for="signupDepartment">
                     Bagian
@@ -287,6 +307,22 @@
                         Pilih Bagian
                     </option>
                 </select>
+
+            </div>
+
+
+            <div class="form-group hidden" id="signupNoteGroup">
+
+                <label for="signupNote">
+                    Keterangan
+                </label>
+
+                <input
+                    type="text"
+                    id="signupNote"
+                    maxlength="100"
+                    placeholder="mis. Santri kelas 5, kamar 12 / Pengasuh asrama B"
+                >
 
             </div>
 
@@ -354,6 +390,7 @@
                 type="button"
                 class="nav-link active"
                 data-target="dashboard"
+                data-roles="admin bagian teknisi pimpinan"
             >
                 🏠
                 <span>Dashboard</span>
@@ -364,6 +401,7 @@
                 type="button"
                 class="nav-link"
                 data-target="inventory"
+                data-roles="admin bagian teknisi pimpinan"
             >
                 📦
                 <span>Inventaris</span>
@@ -374,6 +412,7 @@
                 type="button"
                 class="nav-link"
                 data-target="loans"
+                data-roles="admin bagian pimpinan"
             >
                 📋
                 <span>Peminjaman</span>
@@ -384,6 +423,7 @@
                 type="button"
                 class="nav-link"
                 data-target="events"
+                data-roles="admin bagian pimpinan"
             >
                 🎪
                 <span>Fasilitas Acara</span>
@@ -391,6 +431,21 @@
                     id="eventsBadge"
                     class="nav-badge hidden"
                     title="Barang menunggu persetujuan bagianmu"
+                >0</span>
+            </button>
+
+
+            <button
+                type="button"
+                class="nav-link"
+                data-target="reports"
+            >
+                🛠️
+                <span>Laporan Kerusakan</span>
+                <span
+                    id="reportsBadge"
+                    class="nav-badge hidden"
+                    title="Laporan yang perlu kamu tindak lanjuti"
                 >0</span>
             </button>
 
@@ -443,6 +498,7 @@
             type="button"
             id="exportButton"
             class="google-link-btn"
+            data-roles="admin bagian teknisi pimpinan"
             title="Unduh data yang bisa kamu lihat sebagai file Excel"
         >
             ⬇️ Ekspor Excel
@@ -726,6 +782,7 @@
                         type="button"
                         id="addItemButton"
                         class="primary-btn"
+                        data-roles="admin bagian"
                     >
                         + Tambah Barang
                     </button>
@@ -748,7 +805,7 @@
                     <select
                         id="inventoryDepartmentFilter"
                         data-department-filter
-                        data-admin-only
+                        data-roles="admin pimpinan teknisi"
                         aria-label="Filter bagian"
                     >
                         <option value="">
@@ -865,6 +922,7 @@
                         type="button"
                         id="addLoanButton"
                         class="primary-btn"
+                        data-roles="admin bagian"
                     >
                         + Tambah Peminjaman
                     </button>
@@ -969,6 +1027,7 @@
                         type="button"
                         id="addEventButton"
                         class="primary-btn"
+                        data-roles="admin bagian"
                     >
                         + Pesan Fasilitas
                     </button>
@@ -1021,6 +1080,173 @@
 
                     </table>
 
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- =================================================
+             LAPORAN KERUSAKAN
+        ================================================== -->
+
+        <section
+            class="page content-page hidden"
+            data-section="reports"
+        >
+
+            <div class="section-card">
+
+                <div class="section-header">
+
+                    <div>
+
+                        <h2>
+                            Laporan Kerusakan
+                        </h2>
+
+                        <p id="reportsSubtitle">
+                            Laporkan barang atau fasilitas yang rusak, lalu
+                            pantau perbaikannya
+                        </p>
+
+                    </div>
+
+
+                    <button
+                        type="button"
+                        id="addReportButton"
+                        class="primary-btn"
+                        data-roles="admin bagian pelapor teknisi"
+                    >
+                        + Lapor Kerusakan
+                    </button>
+
+                </div>
+
+
+                <div class="stats-grid report-stats">
+
+                    <div class="stat-card fair">
+                        <span>Menunggu</span>
+                        <strong id="reportStatWaiting">0</strong>
+                        <small>Laporan</small>
+                    </div>
+
+                    <div class="stat-card total">
+                        <span>Diverifikasi / Diproses</span>
+                        <strong id="reportStatRunning">0</strong>
+                        <small>Laporan</small>
+                    </div>
+
+                    <div class="stat-card good">
+                        <span>Selesai</span>
+                        <strong id="reportStatDone">0</strong>
+                        <small>Laporan</small>
+                    </div>
+
+                    <div class="stat-card bad">
+                        <span>Ditolak</span>
+                        <strong id="reportStatRejected">0</strong>
+                        <small>Laporan</small>
+                    </div>
+
+                    <div class="stat-card lost">
+                        <span>Rata-rata Perbaikan</span>
+                        <strong id="reportStatAvg">-</strong>
+                        <small>Hari (lapor → selesai)</small>
+                    </div>
+
+                </div>
+
+
+                <div class="filter-bar">
+
+                    <input
+                        type="search"
+                        id="reportSearch"
+                        class="search-input"
+                        placeholder="🔍 Cari: kode, barang, fasilitas, lokasi, pelapor…"
+                        autocomplete="off"
+                        aria-label="Cari laporan"
+                    >
+
+                    <select
+                        id="reportFilter"
+                        aria-label="Filter laporan"
+                    >
+                        <option value="">Semua laporan</option>
+                        <option value="perlu">Perlu tindakan saya</option>
+                        <option value="saya">Laporan saya</option>
+                        <option value="Menunggu">Menunggu</option>
+                        <option value="Diverifikasi">Diverifikasi</option>
+                        <option value="Diproses">Diproses</option>
+                        <option value="Selesai">Selesai</option>
+                        <option value="Ditolak">Ditolak</option>
+                    </select>
+
+                </div>
+
+
+                <div class="table-wrapper">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Kode</th>
+                                <th>Tanggal</th>
+                                <th>Barang / Fasilitas</th>
+                                <th>Bagian / Lokasi</th>
+                                <th>Jumlah</th>
+                                <th>Tingkat</th>
+                                <th>Pelapor</th>
+                                <th>Status</th>
+                                <th>Aksi</th>
+                            </tr>
+
+                        </thead>
+
+
+                        <tbody id="reportTableBody">
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </div>
+
+
+            <div
+                class="charts-grid"
+                id="reportCharts"
+                data-roles="admin teknisi pimpinan"
+            >
+
+                <div class="section-card chart-card">
+                    <div class="section-header">
+                        <div>
+                            <h2>Laporan per Bulan</h2>
+                            <p>Jumlah laporan masuk dan selesai, 6 bulan terakhir</p>
+                        </div>
+                    </div>
+                    <div class="chart-container">
+                        <canvas id="reportMonthChart"></canvas>
+                    </div>
+                </div>
+
+                <div class="section-card chart-card">
+                    <div class="section-header">
+                        <div>
+                            <h2>Paling Sering Rusak</h2>
+                            <p>Barang / fasilitas dengan laporan terbanyak</p>
+                        </div>
+                    </div>
+                    <div id="reportTopList" class="report-top"></div>
                 </div>
 
             </div>
@@ -1147,6 +1373,15 @@
 
                     </div>
 
+
+                    <button
+                        type="button"
+                        id="addAccountButton"
+                        class="primary-btn"
+                    >
+                        + Buat Akun
+                    </button>
+
                 </div>
 
 
@@ -1167,11 +1402,11 @@
                                 </th>
 
                                 <th>
-                                    Bagian
+                                    Bagian / Keterangan
                                 </th>
 
                                 <th>
-                                    Role
+                                    Peran
                                 </th>
 
                                 <th>
@@ -1994,6 +2229,442 @@
 
 
 <!-- =====================================================
+     MODAL LAPOR KERUSAKAN
+====================================================== -->
+
+<div
+    id="reportModal"
+    class="modal hidden"
+>
+
+    <div class="modal-card">
+
+        <div class="modal-header">
+
+            <div>
+
+                <h2>
+                    Lapor Kerusakan
+                </h2>
+
+                <p>
+                    Laporan diperiksa Teknisi/Sarpras atau bagian pemilik barang
+                </p>
+
+            </div>
+
+
+            <button
+                type="button"
+                class="modal-close"
+                onclick="closeReportModal()"
+            >
+                ×
+            </button>
+
+        </div>
+
+
+        <form id="reportForm">
+
+            <div class="form-grid">
+
+                <div class="form-group full">
+
+                    <label for="reportType">
+                        Yang rusak
+                    </label>
+
+                    <select
+                        id="reportType"
+                        required
+                    >
+                        <option value="barang">Barang inventaris (tenda, kipas, kursi, …)</option>
+                        <option value="fasilitas">Fasilitas / bangunan (WC, pintu, atap, lampu, …)</option>
+                    </select>
+
+                </div>
+
+
+                <div class="form-group full" id="reportItemGroup">
+
+                    <label for="reportItemSearch">
+                        Barang
+                    </label>
+
+                    <input
+                        type="search"
+                        id="reportItemSearch"
+                        placeholder="🔍 Ketik nama barang / kode / bagian"
+                        autocomplete="off"
+                    >
+
+                    <select
+                        id="reportItem"
+                        size="5"
+                    ></select>
+
+                </div>
+
+
+                <div class="form-group" id="reportQuantityGroup">
+
+                    <label for="reportQuantity">
+                        Jumlah unit rusak
+                    </label>
+
+                    <input
+                        type="number"
+                        id="reportQuantity"
+                        min="1"
+                        value="1"
+                    >
+
+                    <small id="reportQuantityHint" class="proof-hint"></small>
+
+                </div>
+
+
+                <div class="form-group full hidden" id="reportObjectGroup">
+
+                    <label for="reportObject">
+                        Nama fasilitas
+                    </label>
+
+                    <input
+                        type="text"
+                        id="reportObject"
+                        maxlength="100"
+                        placeholder="mis. Pintu WC lantai 2"
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="reportLocation">
+                        Lokasi
+                    </label>
+
+                    <input
+                        type="text"
+                        id="reportLocation"
+                        maxlength="100"
+                        placeholder="mis. Asrama B, kamar 12"
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="reportLevel">
+                        Tingkat kerusakan
+                    </label>
+
+                    <select
+                        id="reportLevel"
+                        required
+                    >
+                        <option value="Ringan">Ringan (masih bisa dipakai)</option>
+                        <option value="Berat">Berat (tidak bisa dipakai)</option>
+                    </select>
+
+                </div>
+
+
+                <div class="form-group full">
+
+                    <label for="reportDescription">
+                        Kerusakannya seperti apa?
+                    </label>
+
+                    <textarea
+                        id="reportDescription"
+                        rows="3"
+                        maxlength="1000"
+                        placeholder="mis. Kipas tidak mau berputar, keluar bau gosong"
+                        required
+                    ></textarea>
+
+                </div>
+
+
+                <div class="form-group full">
+
+                    <label for="reportPhoto">
+                        Link foto (opsional)
+                    </label>
+
+                    <input
+                        type="url"
+                        id="reportPhoto"
+                        maxlength="500"
+                        placeholder="https://drive.google.com/…"
+                    >
+
+                    <small class="proof-hint">
+                        Unggah foto ke Google Drive / Google Foto, lalu tempel link-nya di sini.
+                    </small>
+
+                </div>
+
+            </div>
+
+
+            <div class="modal-actions">
+
+                <button
+                    type="button"
+                    class="secondary-btn"
+                    onclick="closeReportModal()"
+                >
+                    Batal
+                </button>
+
+
+                <button
+                    type="submit"
+                    class="primary-btn"
+                >
+                    Kirim Laporan
+                </button>
+
+            </div>
+
+        </form>
+
+    </div>
+
+</div>
+
+
+<!-- =====================================================
+     MODAL DETAIL LAPORAN
+====================================================== -->
+
+<div
+    id="reportDetailModal"
+    class="modal hidden"
+>
+
+    <div class="modal-card event-card">
+
+        <div class="modal-header">
+
+            <div>
+
+                <h2 id="reportDetailTitle">
+                    Laporan
+                </h2>
+
+                <p id="reportDetailSubtitle"></p>
+
+            </div>
+
+
+            <button
+                type="button"
+                class="modal-close"
+                onclick="closeReportDetail()"
+            >
+                ×
+            </button>
+
+        </div>
+
+
+        <div id="reportDetailBody"></div>
+
+
+        <div
+            id="reportDetailActions"
+            class="modal-actions"
+        ></div>
+
+    </div>
+
+</div>
+
+
+<!-- =====================================================
+     MODAL BUAT AKUN (ADMIN)
+====================================================== -->
+
+<div
+    id="accountModal"
+    class="modal hidden"
+>
+
+    <div class="modal-card">
+
+        <div class="modal-header">
+
+            <div>
+
+                <h2>
+                    Buat Akun
+                </h2>
+
+                <p>
+                    Akun langsung aktif. Teknisi dan Pimpinan hanya bisa dibuat di sini.
+                </p>
+
+            </div>
+
+
+            <button
+                type="button"
+                class="modal-close"
+                onclick="closeAccountModal()"
+            >
+                ×
+            </button>
+
+        </div>
+
+
+        <form id="accountForm">
+
+            <div class="form-grid">
+
+                <div class="form-group full">
+
+                    <label for="accountRole">
+                        Peran
+                    </label>
+
+                    <select
+                        id="accountRole"
+                        required
+                    >
+                        <option value="teknisi">Teknisi / Sarpras (memproses laporan kerusakan)</option>
+                        <option value="pimpinan">Pimpinan (hanya melihat dashboard &amp; statistik)</option>
+                        <option value="pelapor">Pelapor (santri / pengasuh)</option>
+                        <option value="bagian">Bagian (pengelola barang)</option>
+                    </select>
+
+                </div>
+
+
+                <div class="form-group full">
+
+                    <label for="accountName">
+                        Nama Lengkap
+                    </label>
+
+                    <input
+                        type="text"
+                        id="accountName"
+                        maxlength="100"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="accountUsername">
+                        Username
+                    </label>
+
+                    <input
+                        type="text"
+                        id="accountUsername"
+                        pattern="[A-Za-z0-9._\-]{3,50}"
+                        title="3–50 karakter: huruf, angka, titik, garis bawah, atau strip"
+                        autocomplete="off"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group">
+
+                    <label for="accountPassword">
+                        Password awal
+                    </label>
+
+                    <input
+                        type="text"
+                        id="accountPassword"
+                        minlength="8"
+                        maxlength="200"
+                        placeholder="Minimal 8 karakter"
+                        autocomplete="off"
+                        required
+                    >
+
+                </div>
+
+
+                <div class="form-group full hidden" id="accountDepartmentGroup">
+
+                    <label for="accountDepartment">
+                        Bagian
+                    </label>
+
+                    <select
+                        id="accountDepartment"
+                        data-departments
+                    >
+                        <option value="">
+                            Pilih Bagian
+                        </option>
+                    </select>
+
+                </div>
+
+
+                <div class="form-group full">
+
+                    <label for="accountNote">
+                        Keterangan
+                    </label>
+
+                    <input
+                        type="text"
+                        id="accountNote"
+                        maxlength="100"
+                        placeholder="mis. Kepala Sarpras / Santri kelas 5, kamar 12"
+                    >
+
+                </div>
+
+            </div>
+
+
+            <div class="modal-actions">
+
+                <button
+                    type="button"
+                    class="secondary-btn"
+                    onclick="closeAccountModal()"
+                >
+                    Batal
+                </button>
+
+
+                <button
+                    type="submit"
+                    class="primary-btn"
+                >
+                    Buat Akun
+                </button>
+
+            </div>
+
+        </form>
+
+    </div>
+
+</div>
+
+
+<!-- =====================================================
      MODAL DETAIL ACARA
 ====================================================== -->
 
@@ -2179,6 +2850,7 @@
 <script src="script.js"></script>
 <script src="acara.js"></script>
 <script src="fitur.js"></script>
+<script src="laporan.js"></script>
 
 </body>
 </html>

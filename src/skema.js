@@ -10,6 +10,17 @@
 /* Waktu sekarang dalam WIB, format "YYYY-MM-DD HH:MM:SS" */
 const SEKARANG_WIB = "(datetime('now', '+7 hours'))";
 
+/* Kolom yang menunjuk ke akun (dicadangkan saat tabel akun dibangun ulang) */
+const REF_AKUN = [
+  ["barang", "dibuat_oleh"],
+  ["barang", "diubah_oleh"],
+  ["peminjaman", "dicatat_oleh"],
+  ["dokumentasi", "diunggah_oleh"],
+  ["acara", "dibuat_oleh"],
+  ["acara_barang", "diputus_oleh"],
+  ["log_aktivitas", "akun_id"]
+];
+
 export const MIGRASI = [
   {
     versi: 1,
@@ -435,6 +446,125 @@ export const MIGRASI = [
          MAX(b.jumlah_baik - ${keluar("b.id")}, 0) AS di_gudang
        FROM barang b
        JOIN bagian bg ON bg.id = b.bagian_id`
+    ]
+  },
+  {
+    versi: 5,
+    nama: "peran pelapor/teknisi/pimpinan, laporan kerusakan",
+    sql: [
+      /* ---------- Tabel akun dibangun ulang ----------
+         SQLite tidak bisa mengubah CHECK peran, jadi tabelnya dibuat
+         ulang. Menghapus tabel lama ikut menghapus sesi (CASCADE) dan
+         mengosongkan kolom "oleh" (SET NULL), maka semuanya dicadangkan
+         dulu lalu dikembalikan. */
+      `DROP TABLE IF EXISTS _cadangan_sesi`,
+      `CREATE TABLE _cadangan_sesi AS SELECT * FROM sesi`,
+      `DROP TABLE IF EXISTS _cadangan_ref`,
+      `CREATE TABLE _cadangan_ref (tabel TEXT, baris INTEGER, kolom TEXT, nilai INTEGER)`,
+      ...REF_AKUN.map(([tabel, kolom]) =>
+        `INSERT INTO _cadangan_ref (tabel, baris, kolom, nilai)
+         SELECT '${tabel}', id, '${kolom}', ${kolom} FROM ${tabel} WHERE ${kolom} IS NOT NULL`
+      ),
+
+      `CREATE TABLE akun_baru (
+        id            INTEGER PRIMARY KEY,
+        username      TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,          -- PBKDF2-SHA256
+        nama          TEXT NOT NULL,
+        role          TEXT NOT NULL DEFAULT 'bagian'
+                      CHECK (role IN ('admin', 'bagian', 'pelapor', 'teknisi', 'pimpinan')),
+        bagian_id     INTEGER REFERENCES bagian (id),
+        status        TEXT NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending', 'approved', 'rejected')),
+        created_at    TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        updated_at    TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        email         TEXT,
+        keterangan    TEXT,                   -- kamar/kelas (pelapor) atau jabatan
+
+        -- Hanya akun bagian yang punya bagian
+        CHECK (
+          (role = 'bagian'  AND bagian_id IS NOT NULL) OR
+          (role <> 'bagian' AND bagian_id IS NULL)
+        )
+      )`,
+
+      `INSERT INTO akun_baru
+         (id, username, password_hash, nama, role, bagian_id, status, created_at, updated_at, email)
+       SELECT id, username, password_hash, nama, role, bagian_id, status, created_at, updated_at, email
+         FROM akun`,
+
+      `DROP TABLE akun`,
+      `ALTER TABLE akun_baru RENAME TO akun`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_akun_email ON akun (email)`,
+
+      `INSERT INTO sesi SELECT * FROM _cadangan_sesi`,
+      ...REF_AKUN.map(([tabel, kolom]) =>
+        `UPDATE ${tabel}
+            SET ${kolom} = (SELECT c.nilai FROM _cadangan_ref c
+                             WHERE c.tabel = '${tabel}' AND c.kolom = '${kolom}' AND c.baris = ${tabel}.id)
+          WHERE id IN (SELECT c.baris FROM _cadangan_ref c
+                        WHERE c.tabel = '${tabel}' AND c.kolom = '${kolom}')`
+      ),
+      `DROP TABLE _cadangan_sesi`,
+      `DROP TABLE _cadangan_ref`,
+
+      /* ---------- Laporan kerusakan ----------
+         jenis "barang"    = barang di inventaris (stok ikut berubah)
+         jenis "fasilitas" = di luar inventaris (WC, pintu, atap, ...)
+         Alur: Menunggu → Diverifikasi → (Diproses) → Selesai,
+               atau Menunggu → Ditolak. */
+      `CREATE TABLE IF NOT EXISTS laporan_kerusakan (
+        id               INTEGER PRIMARY KEY,
+        kode             TEXT NOT NULL UNIQUE,            -- mis. LPR-2026-001
+        jenis            TEXT NOT NULL CHECK (jenis IN ('barang', 'fasilitas')),
+        barang_id        INTEGER REFERENCES barang (id) ON DELETE SET NULL,
+        kode_barang      TEXT,                            -- salinan saat dilapor
+        nama_objek       TEXT NOT NULL CHECK (length(trim(nama_objek)) > 0),
+        bagian_id        INTEGER REFERENCES bagian (id),  -- pemilik barang (fasilitas: kosong)
+        lokasi           TEXT,
+        jumlah           INTEGER NOT NULL DEFAULT 1 CHECK (jumlah > 0),
+        tingkat          TEXT NOT NULL CHECK (tingkat IN ('Ringan', 'Berat')),
+        deskripsi        TEXT NOT NULL CHECK (length(trim(deskripsi)) > 0),
+        foto_url         TEXT,
+        status           TEXT NOT NULL DEFAULT 'Menunggu'
+                         CHECK (status IN ('Menunggu', 'Diverifikasi', 'Diproses', 'Selesai', 'Ditolak')),
+        hasil            TEXT CHECK (hasil IS NULL OR hasil IN ('Diperbaiki', 'Tidak bisa diperbaiki', 'Hilang')),
+        stok_dipindah    INTEGER NOT NULL DEFAULT 0 CHECK (stok_dipindah IN (0, 1)),
+        alasan_tolak     TEXT,
+        catatan_petugas  TEXT,
+        pelapor_id       INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        nama_pelapor     TEXT NOT NULL,
+        petugas_id       INTEGER REFERENCES akun (id) ON DELETE SET NULL,
+        nama_petugas     TEXT,
+        waktu_lapor      TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+        waktu_verifikasi TEXT,
+        waktu_proses     TEXT,
+        waktu_selesai    TEXT,
+        waktu_tolak      TEXT,
+        updated_at       TEXT NOT NULL DEFAULT ${SEKARANG_WIB},
+
+        CHECK (jenis = 'fasilitas' OR kode_barang IS NOT NULL),
+        CHECK (status <> 'Selesai' OR hasil IS NOT NULL),
+        CHECK (status <> 'Ditolak' OR length(trim(alasan_tolak)) > 0)
+      )`,
+
+      `CREATE INDEX IF NOT EXISTS idx_laporan_status ON laporan_kerusakan (status, id)`,
+      `CREATE INDEX IF NOT EXISTS idx_laporan_bagian ON laporan_kerusakan (bagian_id, id)`,
+      `CREATE INDEX IF NOT EXISTS idx_laporan_pelapor ON laporan_kerusakan (pelapor_id, id)`,
+
+      /* Status hanya boleh maju sesuai alur (dua klik bersamaan
+         tidak bisa saling menimpa) */
+      `CREATE TRIGGER IF NOT EXISTS trg_laporan_alur
+       BEFORE UPDATE OF status ON laporan_kerusakan
+       FOR EACH ROW
+       WHEN NEW.status <> OLD.status AND NOT (
+         (OLD.status = 'Menunggu'     AND NEW.status IN ('Diverifikasi', 'Ditolak')) OR
+         (OLD.status = 'Diverifikasi' AND NEW.status IN ('Diproses', 'Selesai')) OR
+         (OLD.status = 'Diproses'     AND NEW.status = 'Selesai')
+       )
+       BEGIN
+         SELECT RAISE(ABORT, 'Status laporan sudah berubah. Muat ulang halaman.');
+       END`
     ]
   }
 ];

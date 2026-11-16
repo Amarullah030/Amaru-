@@ -216,6 +216,41 @@ function getUserDept() {
   return currentUser?.department || "";
 }
 
+/* Peran: admin, bagian, pelapor, teknisi, pimpinan */
+function userRole() {
+  return currentUser?.role || "";
+}
+
+/* Melihat data semua bagian (Admin, Pimpinan, Teknisi) */
+function seesAllDepartments() {
+  return ["admin", "pimpinan", "teknisi"].includes(userRole());
+}
+
+/* Boleh mengubah inventaris & peminjaman */
+function canEditData() {
+  return isAdmin() || isSectionUser();
+}
+
+/* Elemen ber-atribut data-roles="admin bagian ..." hanya tampil
+   untuk peran yang disebut */
+function roleAllowed(element) {
+  const roles = element?.dataset?.roles;
+  return !roles || roles.split(/\s+/).includes(userRole());
+}
+
+function applyRoleVisibility() {
+  document
+    .querySelectorAll("[data-roles]")
+    .forEach(element => {
+      element.classList.toggle("hidden", !roleAllowed(element));
+    });
+}
+
+/* Halaman pertama setelah login */
+function homeSection() {
+  return userRole() === "pelapor" ? "reports" : "dashboard";
+}
+
 
 /* =========================
    API SERVER
@@ -293,7 +328,9 @@ async function refreshData() {
     peminjaman: result.peminjaman || [],
     akunBagian: result.akunBagian || [],
     dokumentasi: result.dokumentasi || [],
-    acara: result.acara || []
+    acara: result.acara || [],
+    laporan: result.laporan || [],
+    katalogLapor: result.katalogLapor || []
   };
 }
 
@@ -317,6 +354,7 @@ function renderAll() {
   renderInventory();
   renderLoans();
   renderEvents();
+  renderReports();
   renderAccounts();
 }
 
@@ -346,7 +384,9 @@ async function logout() {
     peminjaman: [],
     akunBagian: [],
     dokumentasi: [],
-    acara: []
+    acara: [],
+    laporan: [],
+    katalogLapor: []
   };
 
   setValue("inventorySearch", "");
@@ -363,7 +403,7 @@ async function logout() {
 function visibleItems() {
   const data = items();
 
-  if (isAdmin()) {
+  if (seesAllDepartments()) {
     return data;
   }
 
@@ -376,7 +416,7 @@ function visibleItems() {
 function visibleLoans() {
   const data = loans();
 
-  if (isAdmin()) {
+  if (seesAllDepartments()) {
     return data;
   }
 
@@ -448,6 +488,11 @@ function hideAllPages() {
 function showLoginPage() {
   hideAllPages();
 
+  /* Sesi habis saat jendela terbuka: tutup semua jendela */
+  document
+    .querySelectorAll(".modal")
+    .forEach(modal => modal.classList.add("hidden"));
+
   /* Belum ada Admin di database */
   const page =
     adminExists
@@ -480,10 +525,20 @@ function showAppPage() {
 
   renderUserInfo();
 
-  showSection("dashboard");
+  showSection(homeSection());
 }
 
 function showSection(section) {
+  const menu =
+    document.querySelector(
+      `.nav-link[data-target="${section}"]`
+    );
+
+  /* Menu yang tidak boleh untuk peran ini → halaman awal */
+  if (menu && !roleAllowed(menu)) {
+    section = homeSection();
+  }
+
   document
     .querySelectorAll("[data-section]")
     .forEach(page => {
@@ -529,6 +584,10 @@ function showSection(section) {
 
   if (section === "events") {
     renderEvents();
+  }
+
+  if (section === "reports") {
+    renderReports();
   }
 
   if (section === "history") {
@@ -692,9 +751,11 @@ function renderDashboard() {
 
   setText(
     "dashboardTitle",
-    isAdmin()
+    seesAllDepartments()
       ? "Dashboard HISADA"
-      : `Dashboard ${getUserDept()}`
+      : userRole() === "pelapor"
+        ? "Laporan Kerusakan"
+        : `Dashboard ${getUserDept()}`
   );
 
   renderDepartmentSummary();
@@ -709,7 +770,7 @@ function renderDepartmentSummary() {
     return;
   }
 
-  if (!isAdmin()) {
+  if (!seesAllDepartments()) {
     container.innerHTML = "";
     return;
   }
@@ -848,7 +909,7 @@ function renderInventory() {
     $("inventoryDepartmentFilter");
 
   if (
-    isAdmin() &&
+    seesAllDepartments() &&
     filter &&
     filter.value
   ) {
@@ -1270,6 +1331,7 @@ function renderLoans() {
           </td>
 
           <td>
+            ${!canEditData() ? proofButton("peminjaman", loan.id) : `
             <button
               class="btn btn-small"
               onclick="openLoanModal('${loan.id}')"
@@ -1298,6 +1360,7 @@ function renderLoans() {
             >
               Hapus
             </button>
+            `}
           </td>
         </tr>
       `;
@@ -1899,7 +1962,7 @@ function renderAccounts() {
     tbody.innerHTML = `
       <tr>
         <td colspan="8">
-          Belum ada akun bagian.
+          Belum ada akun selain Admin.
         </td>
       </tr>
     `;
@@ -1962,11 +2025,11 @@ function renderAccounts() {
           </td>
 
           <td>
-            ${escapeHTML(user.department)}
+            ${escapeHTML(user.department || user.note || "-")}
           </td>
 
           <td>
-            ${escapeHTML(user.role)}
+            ${escapeHTML(user.roleLabel || user.role)}
           </td>
 
           <td>
@@ -2200,15 +2263,19 @@ function renderUserInfo() {
     currentUser?.username ||
     "User";
 
-  const userRole =
+  const roleText =
     isAdmin()
       ? "Administrator"
-      : getUserDept();
+      : isSectionUser()
+        ? getUserDept()
+        : currentUser?.roleLabel || userRole();
 
   const userDepartment =
-    isAdmin()
-      ? "Semua Bagian"
-      : getUserDept();
+    seesAllDepartments()
+      ? `${roleText} · Semua Bagian`
+      : isSectionUser()
+        ? getUserDept()
+        : roleText;
 
   setText(
     "currentUserName",
@@ -2217,7 +2284,7 @@ function renderUserInfo() {
 
   setText(
     "currentUserRole",
-    userRole
+    roleText
   );
 
   setText(
@@ -2243,6 +2310,8 @@ function renderUserInfo() {
   }
 
   renderGoogleLink();
+
+  applyRoleVisibility();
 
   /* Menu khusus Admin */
   document
@@ -2375,8 +2444,16 @@ function setupSignupForm() {
             password:
               getValue("signupPassword"),
 
+            role:
+              getValue("signupRole") || "bagian",
+
             department:
-              getValue("signupDepartment")
+              getValue("signupRole") === "pelapor"
+                ? ""
+                : getValue("signupDepartment"),
+
+            note:
+              getValue("signupNote")
           });
       } catch (error) {
         runAnimation("shake", form.closest(".auth-card"));
@@ -2392,11 +2469,35 @@ function setupSignupForm() {
 
       if (result.success) {
         form.reset();
+        toggleSignupRole();
 
         showLoginPage();
       }
     }
   );
+
+  $("signupRole")?.addEventListener("change", toggleSignupRole);
+  toggleSignupRole();
+}
+
+/* Pelapor tidak memilih bagian, tapi wajib mengisi keterangan */
+function toggleSignupRole() {
+  const reporter =
+    getValue("signupRole") === "pelapor";
+
+  $("signupDepartmentGroup")?.classList.toggle("hidden", reporter);
+  $("signupNoteGroup")?.classList.toggle("hidden", !reporter);
+
+  const department = $("signupDepartment");
+  const note = $("signupNote");
+
+  if (department) {
+    department.required = !reporter;
+  }
+
+  if (note) {
+    note.required = reporter;
+  }
 }
 
 
@@ -2739,6 +2840,7 @@ async function init() {
   setupDocForms();
   setupEvents();
   setupFeatures();
+  setupReports();
 
   startClock();
 
@@ -2910,7 +3012,7 @@ function renderInventoryCharts() {
       departmentChartInstance.destroy();
     }
 
-    const departments = isAdmin()
+    const departments = seesAllDepartments()
       ? DEPTS
       : [getUserDept()];
 

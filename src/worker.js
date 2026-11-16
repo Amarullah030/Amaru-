@@ -11,7 +11,12 @@
           pinjam_simpan, pinjam_kembali, pinjam_hapus,
           akun_status, akun_email, google_lepas,
           dok_tambah, dok_hapus,
-          acara_simpan, acara_item, acara_kembali, acara_batal, acara_hapus
+          acara_simpan, acara_item, acara_kembali, acara_batal, acara_hapus,
+          akun_buat, lapor_simpan, lapor_proses, lapor_hapus
+
+   Peran akun: admin, bagian, pelapor (santri/pengasuh),
+   teknisi (Sarpras), pimpinan (hanya melihat). Aksi yang boleh
+   dipakai pelapor/teknisi/pimpinan dibatasi di AKSI_PERAN.
 
    Login Google (lihat bagian LOGIN GOOGLE di bawah):
    /api/google/mulai?mode=login|hubungkan → ke halaman Google
@@ -20,6 +25,7 @@
 
 import { siapkanSkema } from "./skema.js";
 import { buatAksiAcara } from "./acara.js";
+import { buatAksiLaporan } from "./laporan.js";
 
 const NAMA_COOKIE = "hisada_sesi";
 const UMUR_SESI_HARI = 30;
@@ -82,7 +88,8 @@ const PESAN_TRIGGER = [
   "Jumlah Baik tidak boleh kurang dari jumlah yang dipinjam.",
   "Barang masih dipinjam, kembalikan dulu sebelum dihapus.",
   "Status barang acara sudah berubah. Muat ulang halaman.",
-  "Barang di gudang tidak cukup untuk diambil."
+  "Barang di gudang tidak cukup untuk diambil.",
+  "Status laporan sudah berubah. Muat ulang halaman."
 ];
 
 const AKSI_GET = ["status", "data", "file", "riwayat", "katalog_acara"];
@@ -93,8 +100,33 @@ const AKSI_POST = [
   "pinjam_simpan", "pinjam_kembali", "pinjam_hapus",
   "akun_status", "akun_email", "google_lepas",
   "dok_tambah", "dok_hapus",
-  "acara_simpan", "acara_item", "acara_kembali", "acara_batal", "acara_hapus"
+  "acara_simpan", "acara_item", "acara_kembali", "acara_batal", "acara_hapus",
+  "akun_buat", "lapor_simpan", "lapor_proses", "lapor_hapus"
 ];
+
+/* Peran baru hanya boleh memakai aksi di daftar ini (selain aksi
+   tanpa login). Admin & bagian: dicek di masing-masing aksi. */
+const AKSI_TANPA_PERAN = ["status", "setup_admin", "login", "logout", "daftar"];
+const AKSI_AKUN_SENDIRI = ["ganti_password", "google_lepas", "data", "riwayat"];
+const AKSI_PERAN = {
+  pelapor: [...AKSI_AKUN_SENDIRI, "lapor_simpan", "lapor_hapus"],
+  teknisi: [...AKSI_AKUN_SENDIRI, "lapor_simpan", "lapor_proses", "lapor_hapus"],
+  pimpinan: [...AKSI_AKUN_SENDIRI, "file"]
+};
+
+const PERAN = ["admin", "bagian", "pelapor", "teknisi", "pimpinan"];
+const NAMA_PERAN = {
+  admin: "Admin",
+  bagian: "Bagian",
+  pelapor: "Pelapor",
+  teknisi: "Teknisi/Sarpras",
+  pimpinan: "Pimpinan"
+};
+
+/* Pendaftaran mandiri dibatasi per IP (mencegah banjir akun palsu).
+   Seluruh pondok keluar lewat satu IP, jadi batasnya tidak terlalu kecil. */
+const BATAS_DAFTAR_IP = 30;
+const JENDELA_DAFTAR_MENIT = 60;
 
 async function pastikanSkema(env) {
   if (!skemaSiap) {
@@ -163,6 +195,15 @@ async function tanganiApi(request, env, url) {
       }
     } else {
       gagal("Aksi tidak dikenal.", 404);
+    }
+
+    if (!AKSI_TANPA_PERAN.includes(aksi)) {
+      const akun = await akunLogin(ctx);
+      const boleh = akun && AKSI_PERAN[akun.role];
+
+      if (boleh && !boleh.includes(aksi)) {
+        gagal("Akun Anda tidak berhak melakukan ini.", 403);
+      }
     }
 
     const hasil = await AKSI[aksi](ctx);
@@ -434,7 +475,7 @@ async function akunLogin(ctx) {
 
   ctx.akun = await satu(
     ctx,
-    `SELECT a.id, a.username, a.nama, a.role, a.bagian_id, a.email,
+    `SELECT a.id, a.username, a.nama, a.role, a.bagian_id, a.email, a.keterangan,
             b.nama AS bagian
        FROM sesi s
        JOIN akun a ON a.id = s.akun_id
@@ -471,7 +512,21 @@ const isAdmin = akun => akun.role === "admin";
 
 /* Akun bagian hanya boleh menyentuh data bagiannya sendiri */
 const bolehAkses = (akun, bagianId) =>
-  isAdmin(akun) || Number(akun.bagian_id) === Number(bagianId);
+  isAdmin(akun) || (akun.role === "bagian" && Number(akun.bagian_id) === Number(bagianId));
+
+/* Melihat saja: Pimpinan boleh melihat data semua bagian */
+const bolehLihat = (akun, bagianId) =>
+  akun.role === "pimpinan" || bolehAkses(akun, bagianId);
+
+/* Link http/https (bukti, foto laporan) */
+function cekLink(url) {
+  try {
+    const u = new URL(url);
+    return ["http:", "https:"].includes(u.protocol) && !!u.hostname && url.length <= 500;
+  } catch (error) {
+    return false;
+  }
+}
 
 
 /* =========================================================
@@ -520,6 +575,51 @@ async function catatGagalLogin(ctx, username) {
 
 async function hapusGagalLogin(ctx, username) {
   await jalankan(ctx, "DELETE FROM login_gagal WHERE kunci = ?", kunciUser(username));
+}
+
+/* Data akun baru (daftar sendiri / dibuat Admin), sudah dicek */
+async function dataAkunBaru(ctx, peran) {
+  const nama = teks(ctx, "name", 100);
+  const username = teks(ctx, "username", 50);
+  const password = String(ctx.input.password ?? "");
+  const keterangan = teks(ctx, "note", 100);
+
+  if (!nama || !username || !password) {
+    gagal("Nama, username, dan password wajib diisi.");
+  }
+
+  if (!/^[A-Za-z0-9._-]{3,50}$/.test(username)) {
+    gagal("Username 3–50 karakter: huruf, angka, titik, garis bawah, atau strip.");
+  }
+
+  cekPasswordBaru(password);
+
+  let bagianId = null;
+  let namaBagian = "";
+
+  if (peran === "bagian") {
+    namaBagian = teks(ctx, "department", 50);
+    const baris = await satu(ctx, "SELECT id FROM bagian WHERE nama = ?", namaBagian);
+
+    if (!baris) {
+      gagal("Pilih bagian yang valid.");
+    }
+
+    bagianId = baris.id;
+  }
+
+  if (peran === "pelapor" && !keterangan) {
+    gagal("Isi keterangan pelapor (mis. Santri kelas 5, kamar 12 / Pengasuh asrama B).");
+  }
+
+  /* Username tidak boleh mirip akun lain (beda huruf besar/kecil saja) */
+  const lama = await satu(ctx, "SELECT role FROM akun WHERE lower(username) = lower(?)", username);
+
+  if (lama) {
+    gagal(lama.role === "admin" ? "Username tersebut khusus Admin." : "Username sudah digunakan.");
+  }
+
+  return { nama, username, password, bagianId, namaBagian, keterangan: keterangan || null };
 }
 
 function cekPasswordBaru(password, ulangi) {
@@ -612,8 +712,10 @@ function akunPublik(a) {
     username: a.username,
     name: a.nama,
     role: a.role,
+    roleLabel: NAMA_PERAN[a.role] || a.role,
     department: a.bagian || "",
-    email: a.email || ""
+    email: a.email || "",
+    note: a.keterangan || ""
   };
 }
 
@@ -819,7 +921,7 @@ const AKSI = {
     return { pesan: "Password berhasil diganti. Perangkat lain sudah dikeluarkan." };
   },
 
-  /* Admin mengatur password baru untuk akun bagian yang lupa */
+  /* Admin mengatur password baru untuk akun (selain Admin) yang lupa */
   async akun_reset_password(ctx) {
     await wajibAdmin(ctx);
 
@@ -828,7 +930,7 @@ const AKSI = {
 
     cekPasswordBaru(baru);
 
-    const target = await satu(ctx, "SELECT id, username, bagian_id FROM akun WHERE id = ? AND role = 'bagian'", id);
+    const target = await satu(ctx, "SELECT id, username, bagian_id FROM akun WHERE id = ? AND role <> 'admin'", id);
 
     if (!target) {
       gagal("Akun tidak ditemukan.");
@@ -857,47 +959,78 @@ const AKSI = {
     buatCookie(ctx, "", 0);
   },
 
+  /* Daftar sendiri: hanya sebagai Bagian atau Pelapor (santri/pengasuh).
+     Teknisi & Pimpinan dibuatkan Admin (akun_buat). */
   async daftar(ctx) {
-    const nama = teks(ctx, "name", 100);
-    const username = teks(ctx, "username", 50);
-    const password = String(ctx.input.password ?? "");
-    const bagian = teks(ctx, "department", 50);
+    const peran = teks(ctx, "role", 20) || "bagian";
 
-    if (!nama || !username || !password || !bagian) {
-      gagal("Semua data harus diisi.");
+    if (!["bagian", "pelapor"].includes(peran)) {
+      gagal("Daftar sendiri hanya untuk akun Bagian atau Pelapor.");
     }
 
-    cekPasswordBaru(password);
+    const kunciIp = "d:" + alamatIp(ctx);
+    const percobaan = await satu(
+      ctx,
+      "SELECT COUNT(*) AS n FROM login_gagal WHERE kunci = ? AND waktu > ?",
+      kunciIp,
+      sekarangWib(-JENDELA_DAFTAR_MENIT * 60)
+    );
 
-    const baris = await satu(ctx, "SELECT id FROM bagian WHERE nama = ?", bagian);
-
-    if (!baris) {
-      gagal("Bagian tidak valid.");
+    if (Number(percobaan.n) >= BATAS_DAFTAR_IP) {
+      gagal("Terlalu banyak pendaftaran dari jaringan ini. Coba lagi 1 jam lagi.", 429);
     }
 
-    const lama = await satu(ctx, "SELECT role FROM akun WHERE username = ?", username);
-
-    if (lama) {
-      gagal(
-        lama.role === "admin"
-          ? "Username tersebut khusus Admin."
-          : "Username sudah digunakan."
-      );
-    }
+    const data = await dataAkunBaru(ctx, peran);
 
     await jalankan(
       ctx,
-      `INSERT INTO akun (username, password_hash, nama, role, bagian_id, status)
-       VALUES (?, ?, ?, 'bagian', ?, 'pending')`,
-      username,
-      await hashPassword(password, ctx.iterasi),
-      nama,
-      baris.id
+      `INSERT INTO akun (username, password_hash, nama, role, bagian_id, keterangan, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
+      data.username,
+      await hashPassword(data.password, ctx.iterasi),
+      data.nama,
+      peran,
+      data.bagianId,
+      data.keterangan
     );
 
-    catat(ctx, "Pendaftaran akun", username, `${nama}, bagian ${bagian}`, baris.id, null, `${nama} (${username})`);
+    await jalankan(ctx, "INSERT INTO login_gagal (kunci, waktu) VALUES (?, ?)", kunciIp, sekarangWib());
+
+    /* Pendaftaran Pelapor dicatat tanpa bagian (hanya terlihat Admin) */
+    catat(ctx, "Pendaftaran akun", data.username,
+      `${data.nama}, ${peran === "bagian" ? `bagian ${data.namaBagian}` : `Pelapor (${data.keterangan})`}`,
+      data.bagianId, null, `${data.nama} (${data.username})`);
 
     return { pesan: "Pendaftaran berhasil. Tunggu persetujuan Admin." };
+  },
+
+  /* Admin membuat akun langsung aktif (semua peran selain Admin) */
+  async akun_buat(ctx) {
+    await wajibAdmin(ctx);
+
+    const peran = teks(ctx, "role", 20);
+
+    if (!PERAN.includes(peran) || peran === "admin") {
+      gagal("Pilih peran: Bagian, Pelapor, Teknisi/Sarpras, atau Pimpinan.");
+    }
+
+    const data = await dataAkunBaru(ctx, peran);
+
+    await jalankan(
+      ctx,
+      `INSERT INTO akun (username, password_hash, nama, role, bagian_id, keterangan, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'approved')`,
+      data.username,
+      await hashPassword(data.password, ctx.iterasi),
+      data.nama,
+      peran,
+      data.bagianId,
+      data.keterangan
+    );
+
+    catat(ctx, "Buat akun", data.username, `${data.nama}, ${NAMA_PERAN[peran]}`, data.bagianId);
+
+    return { pesan: `Akun ${NAMA_PERAN[peran]} ${data.username} sudah dibuat dan aktif.` };
   },
 
   async akun_status(ctx) {
@@ -913,7 +1046,7 @@ const AKSI = {
     const hasil = await jalankan(
       ctx,
       `UPDATE akun SET status = ?, updated_at = ?
-        WHERE id = ? AND role = 'bagian'`,
+        WHERE id = ? AND role <> 'admin'`,
       status,
       sekarangWib(),
       id
@@ -943,7 +1076,7 @@ const AKSI = {
       gagal("Format email tidak valid.");
     }
 
-    const akun = await satu(ctx, "SELECT id, username, bagian_id FROM akun WHERE id = ? AND role = 'bagian'", id);
+    const akun = await satu(ctx, "SELECT id, username, bagian_id FROM akun WHERE id = ? AND role <> 'admin'", id);
 
     if (!akun) {
       gagal("Akun tidak ditemukan.");
@@ -980,12 +1113,18 @@ const AKSI = {
 
   async data(ctx) {
     const akun = await wajibLogin(ctx);
-    const admin = isAdmin(akun);
+    const peran = akun.role;
 
-    const filter = admin ? "" : "WHERE x.bagian_id = ?";
-    const param = admin ? [] : [akun.bagian_id];
+    /* Admin & Pimpinan: semua bagian. Bagian: bagiannya sendiri.
+       Teknisi: daftar barang saja. Pelapor: hanya laporannya. */
+    const admin = peran === "admin" || peran === "pimpinan";
+    const bolehInventaris = admin || peran === "bagian" || peran === "teknisi";
+    const bolehPinjam = admin || peran === "bagian";
 
-    const barang = await semua(
+    const filter = admin || peran === "teknisi" ? "" : "WHERE x.bagian_id = ?";
+    const param = admin || peran === "teknisi" ? [] : [akun.bagian_id];
+
+    const barang = !bolehInventaris ? [] : await semua(
       ctx,
       `SELECT x.*, bg.nama AS bagian
          FROM barang x
@@ -995,7 +1134,7 @@ const AKSI = {
       ...param
     );
 
-    const pinjam = await semua(
+    const pinjam = !bolehPinjam ? [] : await semua(
       ctx,
       `SELECT x.*, bg.nama AS bagian
          FROM peminjaman x
@@ -1005,7 +1144,7 @@ const AKSI = {
       ...param
     );
 
-    const dokumentasi = await semua(
+    const dokumentasi = !bolehPinjam ? [] : await semua(
       ctx,
       `SELECT d.id, d.barang_id, d.peminjaman_id, d.tipe, d.nama_asli,
               d.mime, d.ukuran, d.url, d.tanggal, d.keterangan,
@@ -1021,22 +1160,24 @@ const AKSI = {
 
     let akunBagian = [];
 
-    if (admin) {
+    if (peran === "admin") {
       akunBagian = (
         await semua(
           ctx,
           `SELECT a.*, bg.nama AS bagian
              FROM akun a
-             JOIN bagian bg ON bg.id = a.bagian_id
-            WHERE a.role = 'bagian'
+        LEFT JOIN bagian bg ON bg.id = a.bagian_id
+            WHERE a.role <> 'admin'
          ORDER BY a.created_at`
         )
       ).map(a => ({
         id: String(a.id),
         username: a.username,
         name: a.nama,
-        department: a.bagian,
+        department: a.bagian || "",
         role: a.role,
+        roleLabel: NAMA_PERAN[a.role] || a.role,
+        note: a.keterangan || "",
         status: a.status,
         email: a.email || "",
         createdAt: waktuJs(a.created_at)
@@ -1050,8 +1191,11 @@ const AKSI = {
       peminjaman: pinjam.map(pinjamPublik),
       akunBagian,
       dokumentasi: dokumentasi.map(dokPublik),
-      /* Acara dilihat semua akun (jadwal bersama) */
-      acara: await ACARA.daftarAcara(ctx)
+      /* Acara dilihat semua akun yang ikut meminjam (jadwal bersama) */
+      acara: bolehPinjam ? await ACARA.daftarAcara(ctx) : [],
+      laporan: await LAPORAN.daftarLaporan(ctx, akun),
+      /* Pilihan barang di formulir lapor (Pimpinan tidak melapor) */
+      katalogLapor: peran === "pimpinan" ? [] : await LAPORAN.katalogLapor(ctx)
     };
   },
 
@@ -1444,7 +1588,12 @@ const AKSI = {
   async riwayat(ctx) {
     const akun = await wajibLogin(ctx);
     const sebelum = Number(ctx.url.searchParams.get("sebelum")) || 0;
-    const admin = isAdmin(akun);
+    const admin = isAdmin(akun) || akun.role === "pimpinan";
+
+    /* Bagian: riwayat bagiannya. Pelapor/Teknisi: aktivitasnya sendiri. */
+    const saring = admin
+      ? ""
+      : akun.role === "bagian" ? "AND l.bagian_id = ?2" : "AND l.akun_id = ?2";
 
     const baris = await semua(
       ctx,
@@ -1453,11 +1602,11 @@ const AKSI = {
          FROM log_aktivitas l
     LEFT JOIN bagian bg ON bg.id = l.bagian_id
         WHERE (?1 = 0 OR l.id < ?1)
-          ${admin ? "" : "AND l.bagian_id = ?2"}
+          ${saring}
      ORDER BY l.id DESC
         LIMIT 101`,
       sebelum,
-      ...(admin ? [] : [akun.bagian_id])
+      ...(admin ? [] : [akun.role === "bagian" ? akun.bagian_id : akun.id])
     );
 
     return {
@@ -1479,7 +1628,7 @@ const AKSI = {
      bukti diganti menjadi link) */
   async file(ctx) {
     const akun = await wajibLogin(ctx);
-    const dok = await ambilBukti(ctx, akun, Number(ctx.url.searchParams.get("id")) || 0);
+    const dok = await ambilBukti(ctx, akun, Number(ctx.url.searchParams.get("id")) || 0, bolehLihat);
 
     const baris = await satu(
       ctx,
@@ -1520,6 +1669,17 @@ const ACARA = buatAksiAcara({
 });
 
 Object.assign(AKSI, ACARA.aksi);
+
+/* Laporan kerusakan barang & fasilitas (src/laporan.js) */
+const LAPORAN = buatAksiLaporan({
+  gagal, satu, semua, jalankan, teks, angka,
+  sekarangWib, wajibLogin, isAdmin, waktuJs, catat, cekLink,
+  barangKeluar: ACARA.barangKeluar,
+  pemakaianPuncak: ACARA.pemakaianPuncak,
+  tanggalIndo: ACARA.tanggalIndo
+});
+
+Object.assign(AKSI, LAPORAN.aksi);
 
 
 /* =========================================================
@@ -1565,7 +1725,7 @@ async function indukBukti(ctx, akun, jenis, id) {
 }
 
 /* Bukti beserta cek akses lewat barang / peminjamannya */
-async function ambilBukti(ctx, akun, id) {
+async function ambilBukti(ctx, akun, id, cekAkses = bolehAkses) {
   const dok = await satu(
     ctx,
     `SELECT d.id, d.tipe, d.nama_asli, d.mime, d.url, d.tanggal, d.keterangan,
@@ -1582,7 +1742,7 @@ async function ambilBukti(ctx, akun, id) {
     gagal("Bukti tidak ditemukan.", 404);
   }
 
-  if (!bolehAkses(akun, dok.bagian_id)) {
+  if (!cekAkses(akun, dok.bagian_id)) {
     gagal("Akses ditolak.", 403);
   }
 

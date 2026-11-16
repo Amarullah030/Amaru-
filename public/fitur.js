@@ -266,11 +266,34 @@ function exportSheets() {
     })
   };
 
+  sheets["Laporan Kerusakan"] = (serverData.laporan || []).map(report => ({
+    "Kode": report.code,
+    "Tanggal Lapor": formatDateTime(report.reportedAt),
+    "Jenis": report.type === "barang" ? "Barang" : "Fasilitas",
+    "Kode Barang": report.itemCode,
+    "Barang / Fasilitas": report.objectName,
+    "Bagian": report.department,
+    "Lokasi": report.location,
+    "Jumlah": report.quantity,
+    "Tingkat": report.level,
+    "Kerusakan": report.description,
+    "Pelapor": report.reporter,
+    "Status": report.status,
+    "Hasil": report.result,
+    "Petugas": report.staff,
+    "Catatan Petugas": report.staffNote,
+    "Alasan Ditolak": report.rejectReason,
+    "Selesai": report.finishedAt ? formatDateTime(report.finishedAt) : "",
+    "Link Foto": report.photoUrl
+  }));
+
   if (isAdmin()) {
     sheets["Akun"] = users().map(user => ({
       "Nama": user.name,
       "Username": user.username,
+      "Peran": user.roleLabel || user.role,
       "Bagian": user.department,
+      "Keterangan": user.note || "",
       "Status": user.status,
       "Email Google": user.email || "",
       "Dibuat": formatDate(user.createdAt)
@@ -326,7 +349,8 @@ async function exportExcel() {
     XLSX.utils.book_append_sheet(book, sheet, name);
   });
 
-  const who = isAdmin() ? "semua-bagian" : getUserDept().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const who = (seesAllDepartments() ? "semua-bagian" : getUserDept() || userRole())
+    .toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
   XLSX.writeFile(book, `HISADA-inventaris-${who}-${todayLocal()}.xlsx`);
 }

@@ -7,10 +7,11 @@ Paket **gratis** Cloudflare sudah cukup: 100.000 permintaan/hari, dan D1 sampai 
 ## Isi repo
 
 ```
-public/            ← tampilan: index.html, style.css, script.js, acara.js, fitur.js, animasi.js, image1.png
+public/            ← tampilan: index.html, style.css, script.js, acara.js, fitur.js, laporan.js, animasi.js, image1.png
 public/_headers    ← header keamanan halaman (anti-iframe, CSP)
 src/worker.js      ← API (login, barang, peminjaman, akun, bukti)
 src/acara.js       ← fitur pinjam-pakai fasilitas acara
+src/laporan.js     ← fitur laporan kerusakan barang & fasilitas
 src/skema.js       ← tabel D1, dibuat otomatis saat pertama dibuka
 wrangler.jsonc     ← pengaturan Worker (nama, database D1, keamanan password)
 package.json       ← alat wrangler untuk deploy
@@ -53,7 +54,42 @@ npx wrangler deploy
 
 ## 3. Mulai pakai
 
-Buka alamat Worker-nya. Yang pertama muncul adalah layar **Buat Akun Admin**. Buat admin, lalu login. Akun bagian mendaftar lewat **Sign Up**, lalu disetujui Admin di menu **Manajemen Akun**.
+Buka alamat Worker-nya. Yang pertama muncul adalah layar **Buat Akun Admin**. Buat admin, lalu login. Akun bagian dan pelapor mendaftar lewat **Sign Up**, lalu disetujui Admin di menu **Manajemen Akun**.
+
+## Peran akun
+
+| Peran | Cara dapat akun | Bisa apa |
+|---|---|---|
+| **Admin** | layar Buat Akun Admin (sekali) | Semua, termasuk mengelola akun |
+| **Bagian** | Sign Up → disetujui Admin, atau dibuat Admin | Barang & peminjaman bagiannya, pesan fasilitas acara, melapor dan memproses laporan kerusakan barang bagiannya |
+| **Pelapor** (santri/pengasuh) | Sign Up pilih "Pelapor" (wajib isi keterangan kelas/kamar) → disetujui Admin | Hanya membuat laporan kerusakan dan memantau laporannya sendiri |
+| **Teknisi/Sarpras** | **hanya dibuat Admin** (Manajemen Akun → + Buat Akun) | Melihat inventaris semua bagian, memproses semua laporan kerusakan |
+| **Pimpinan** | **hanya dibuat Admin** | Hanya melihat: dashboard, inventaris, peminjaman, acara, statistik laporan, riwayat semua bagian |
+
+Teknisi dan Pimpinan tidak bisa dipilih saat Sign Up, jadi tidak ada yang bisa mengangkat dirinya sendiri. Akun yang dibuat Admin langsung aktif; berikan password awalnya ke pemilik akun dan minta ia menggantinya lewat **🔑 Ganti Password**.
+
+## Laporan kerusakan
+
+Menu **🛠️ Laporan Kerusakan**. Yang dilaporkan bisa:
+- **Barang inventaris**: dipilih dari daftar barang semua bagian, beserta jumlah unit yang rusak.
+- **Fasilitas** di luar inventaris (WC, pintu, atap, lampu, …): tulis nama dan lokasinya. Stok tidak berubah.
+
+Alur dan pengaruhnya ke stok:
+
+| Langkah | Siapa | Stok barang |
+|---|---|---|
+| **Menunggu** (baru dilapor) | pelapor | belum berubah |
+| **Diverifikasi** | Admin, Teknisi, atau bagian pemilik barang | unit pindah dari **Baik** ke **Kurang Baik** (tingkat Ringan) atau **Rusak Berat** (tingkat Berat) |
+| **Diproses** (opsional) | sama | — |
+| **Selesai** | sama | *Diperbaiki* → kembali ke Baik · *Tidak bisa diperbaiki* → Rusak Berat · *Hilang* → Hilang |
+| **Ditolak** (hanya dari Menunggu, wajib alasan) | sama | tidak berubah |
+
+- Unit yang sedang dipinjam atau dipakai acara tidak bisa diverifikasi rusak. Verifikasi setelah barangnya kembali.
+- Kalau stok Baik berkurang sampai pesanan acara yang sudah disetujui tidak tercukupi, muncul peringatan.
+- Kalau jumlah barang diubah manual di tengah jalan sampai tidak cocok dengan laporan, penyelesaian ditolak dengan pesan yang jelas. Perbaiki data barangnya dulu.
+- Pelapor bisa menghapus laporannya selama masih Menunggu. Admin bisa menghapus laporan Menunggu, Ditolak, atau Selesai (yang sedang berjalan harus diselesaikan dulu).
+- Satu akun maksimal 30 laporan per 24 jam. Foto berupa **link** (Google Drive / Google Foto).
+- Admin, Teknisi, dan Pimpinan melihat statistik: jumlah per status, rata-rata lama perbaikan, grafik per bulan, dan barang/fasilitas yang paling sering rusak.
 
 ## Pengaturan penting di `wrangler.jsonc`
 
@@ -119,7 +155,7 @@ Supaya bisa dibuka lewat `amar.web-id.id`: domainnya harus dikelola DNS Cloudfla
 ## Riwayat aktivitas
 
 Menu **🕘 Riwayat** mencatat siapa menambah, mengubah, menghapus, dan login, beserta waktunya.
-- Admin melihat semua bagian. Akun bagian hanya melihat riwayat bagiannya sendiri.
+- Admin dan Pimpinan melihat semua bagian. Akun bagian hanya melihat riwayat bagiannya sendiri. Pelapor dan Teknisi melihat aktivitasnya sendiri.
 - Saat barang, peminjaman, bukti, atau acara dihapus, **salinan datanya** ikut disimpan di riwayat (kolom `data`, format JSON). Kalau ada yang terhapus tidak sengaja, datanya bisa dilihat di Console D1:
 
   ```sql
@@ -130,7 +166,7 @@ Menu **🕘 Riwayat** mencatat siapa menambah, mengubah, menghapus, dan login, b
 
 ## Ekspor Excel
 
-Tombol **⬇️ Ekspor Excel** di sidebar mengunduh file `.xlsx` berisi sheet Barang, Peminjaman, Fasilitas Acara, dan Bukti (Admin mendapat sheet Akun juga). Isinya hanya data yang boleh dilihat akun tersebut.
+Tombol **⬇️ Ekspor Excel** di sidebar mengunduh file `.xlsx` berisi sheet Barang, Peminjaman, Fasilitas Acara, Bukti, dan Laporan Kerusakan (Admin mendapat sheet Akun juga). Isinya hanya data yang boleh dilihat akun tersebut.
 
 ## Cadangan (backup)
 
@@ -157,9 +193,10 @@ Ekspor Excel juga bisa menjadi arsip yang mudah dibaca, tapi tidak bisa dipakai 
 - Password disimpan dengan PBKDF2-SHA256 + salt acak, tidak bisa dibaca siapa pun termasuk Admin. Password minimal **8 karakter**.
 - **Batas percobaan login:** setelah 5 kali salah untuk satu username (atau 20 kali dari satu alamat IP) dalam 15 menit, login ditolak sementara, walaupun password berikutnya benar. Pesan salahnya selalu "Username atau password salah", sehingga orang luar tidak bisa menebak username mana yang ada.
 - **Ganti password:** tombol **🔑 Ganti Password** di sidebar. Setelah diganti, perangkat lain yang sedang login otomatis dikeluarkan.
-- **Lupa password akun bagian:** Admin menekan **🔑 Reset** di *Manajemen Akun*, lalu mengisi password baru. Semua sesi akun itu berakhir dan blokir login-nya dibuka. Sampaikan password baru ke pemiliknya, lalu minta ia menggantinya sendiri.
+- **Batas pendaftaran:** maksimal 30 pendaftaran per jam dari satu alamat IP (seluruh pondok biasanya satu IP). Username 3–50 karakter (huruf, angka, titik, garis bawah, strip) dan tidak boleh sama dengan akun lain walau beda huruf besar/kecil.
+- **Lupa password (akun selain Admin):** Admin menekan **🔑 Reset** di *Manajemen Akun*, lalu mengisi password baru. Semua sesi akun itu berakhir dan blokir login-nya dibuka. Sampaikan password baru ke pemiliknya, lalu minta ia menggantinya sendiri.
 - Login memakai cookie `HttpOnly` + `Secure` (tidak bisa dicuri lewat JavaScript), dan sesi berlaku 30 hari.
-- Setiap aksi dicek di server: akun bagian hanya bisa melihat dan mengubah data bagiannya sendiri.
+- Setiap aksi dicek di server: akun bagian hanya bisa melihat dan mengubah data bagiannya sendiri. Pelapor, Teknisi, dan Pimpinan hanya bisa memakai aksi yang diizinkan untuk perannya (daftar `AKSI_PERAN` di `worker.js`).
 - Aturan stok dijaga dua kali, di `worker.js` dan oleh trigger D1. Yang bisa dipinjam hanya kondisi **Baik**, dan barang acara yang sedang diambil ikut dihitung.
 - **Header keamanan** (`public/_headers`): halaman tidak bisa dibungkus iframe situs lain, dan script hanya boleh dari website sendiri, cdn.jsdelivr.net, dan cdnjs.cloudflare.com. Script dari CDN dicek keasliannya dengan `integrity` (SRI).
 - Kode server (`src/`, `wrangler.jsonc`) tidak bisa diunduh dari website. Hanya isi `public/` yang tampil.
